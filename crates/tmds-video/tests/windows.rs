@@ -9,11 +9,20 @@ mod made_up;
 #[path = "place/mod.rs"]
 mod place;
 
+use std::sync::OnceLock;
+
 use judge::judge;
 use made_up::{Beeper, GpuPainter, Painter};
 use place::{Place, film, settings};
+use tmds_render::HeadlessGpu;
 use tmds_video::media_foundation::MediaFoundation;
 use tmds_video::{Error, Film, IfThere, Quality, Ratio, Settings, UPDATES};
+
+/// One device for all tests of this program, never destroyed: a graphics driver can fall over when two are made or go at the same moment (`tmds-render/tests/common/mod.rs`).
+fn gpu() -> &'static HeadlessGpu {
+    static GPU: OnceLock<HeadlessGpu> = OnceLock::new();
+    GPU.get_or_init(|| pollster::block_on(tmds_render::create_gpu()).expect("a GPU"))
+}
 
 fn make_and_judge(name: &str, s: &Settings) {
     let place = Place::new(name);
@@ -145,7 +154,7 @@ fn one_picture() {
 #[test]
 #[ignore = "needs ffmpeg and a GPU"]
 fn pictures_from_the_gpu() {
-    let g = pollster::block_on(tmds_render::create_gpu()).expect("a GPU");
+    let g = gpu();
     for size in [(1920, 1080), (1366, 768)] {
         let s = settings(size, 60, 0..200);
         let place = Place::new(&format!("gpu{size:?}"));
@@ -171,7 +180,7 @@ fn more_than_four_gigabytes() {
     let mut s = settings((1920, 1080), 2, 0..0);
     s.quality = Quality::Best;
     s.to_step = 540_000;
-    let g = pollster::block_on(tmds_render::create_gpu()).expect("a GPU");
+    let g = gpu();
     let start = std::time::Instant::now();
     let make = || {
         let pictures = GpuPainter::of(&g.device, &g.queue, Painter::hard_to_pack(s.size));

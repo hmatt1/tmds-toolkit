@@ -607,6 +607,19 @@ impl Session {
         self.jobs.film_job(job)?.progress
     }
 
+    /// Which try this is, from 1 on. An encoder can stand still: then whoever makes the film begins again by themselves, and it is the same job.
+    pub fn film_is_made_again(&mut self, job: JobId, attempt: u8) {
+        if let Some(f) = self.jobs.film_job_mut(job) {
+            f.attempt = attempt;
+        }
+    }
+
+    /// `None`: it is no film.
+    pub fn film_attempt(&self, job: JobId) -> Option<u8> {
+        self.jobs.whose_film(job)?;
+        Some(self.jobs.film_job(job)?.attempt.max(1))
+    }
+
     pub fn film_made(&self, job: JobId) -> Option<&FilmMade> {
         self.jobs.film_job(job)?.made.as_ref()
     }

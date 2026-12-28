@@ -22,6 +22,8 @@ use web_time::{Duration, Instant};
 use crate::host::Host;
 use crate::tracks::film::{FilmOrder, RaceFilm, Shown};
 use crate::widgets::button_here;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub use making::still::stand_still;
 use making::{Finished, Made, Making};
 use offers::Offers;
 
@@ -508,7 +510,10 @@ impl Films {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(job) = whose.job {
             let (done, of) = making.pictures();
-            host.shell().session().film_goes_on(job, done, of);
+            let mut session = host.shell().session();
+            session.film_goes_on(job, done, of);
+            session.film_is_made_again(job, making.attempt());
+            drop(session);
             whose.waits(host, None);
         }
         #[cfg(target_arch = "wasm32")]

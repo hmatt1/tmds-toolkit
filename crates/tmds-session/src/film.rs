@@ -414,6 +414,15 @@ mod tests {
             [&now["state"], &now["done"], &now["of"]],
             ["running".into(), 3.into(), serde_json::Value::from(90)].each_ref()
         );
+        // The encoder has stood still, and it is made again: the same job.
+        assert_eq!(now["attempt"], 1);
+        p.0.film_goes_on(theirs, 0, 90);
+        p.0.film_is_made_again(theirs, 2);
+        let now = is(&mut p.0, theirs);
+        assert_eq!(
+            [&now["state"], &now["done"], &now["attempt"]],
+            ["running".into(), 0.into(), serde_json::Value::from(2)].each_ref()
+        );
         p.0.cancel_job(one, theirs).expect("their own");
         let off = |s: &Session| [mine, theirs, last].map(|j| s.is_called_off(j));
         assert_eq!(off(&p.0), [false, true, false]);

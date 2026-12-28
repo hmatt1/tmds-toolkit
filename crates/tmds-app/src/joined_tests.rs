@@ -1167,6 +1167,80 @@ mod videos {
         assert_eq!(names(&folder), ["race 2.mp4", "race 3.mp4", "race.mp4"]);
     }
 
+    /// Windows' encoder stands still in the middle of its file. The program has nothing to do: the same job begins again and says so, the file is the one that it would have been, with its sound
+    /// inside or beside it, and only that one counts.
+    #[test]
+    #[ignore = "needs TMDS_ROM"]
+    fn a_programs_video_is_made_again() {
+        use crate::films::stand_still;
+        let mut s = Shared::that_films("join-films-again");
+        let folder = s.allow_videos();
+        let mut p = s.a.app.host.caller();
+        let mut sizes = 0;
+        for (n, is_silent) in [false, true].into_iter().enumerate() {
+            if is_silent {
+                s.a.app.films.the_encoder_is_silent();
+            }
+            stand_still(&[]);
+            let (_, back) =
+                s.while_it(p, |p| p.ask("video.export", small("plain")).expect("saves"));
+            p = back;
+            stand_still(&[Some(20), None]);
+            let left = s.a.app.host.door.videos().left();
+            let (job, back) = s.while_it(p, |p| {
+                let begun = p.call("video.export", small("again"), &AT_ONCE_ANSWERED, &never);
+                begun.expect("begins")["job"].clone()
+            });
+            p = back;
+            // What the first try had written is gone before there is anything of the second, and counts no more.
+            s.until("another try", |s| {
+                s.a.app.films.step().ends_with("in try 2") || !s.a.app.films.is_busy()
+            });
+            let working = std::fs::read_dir(&folder).expect("there").flatten();
+            let working = working.filter(|f| {
+                let name = f.file_name().display().to_string();
+                name.contains("tmds-video")
+            });
+            assert!(working.count() <= 2, "one try's files");
+            let counted = left - s.a.app.host.door.videos().left();
+            let (is, back) = s.while_it(p, move |p| {
+                p.ask("jobs.wait", json!({ "job": job })).expect("waits");
+                p.ask("jobs.get", json!({ "job": job })).expect("known")
+            });
+            p = back;
+            let name = |ending: &str| match n {
+                0 => format!("again.{ending}"),
+                n => format!("again {}.{ending}", n + 1),
+            };
+            assert_eq!(
+                [&is["state"], &is["file"], &is["attempt"]],
+                [&json!("done"), &json!(name("mp4")), &json!(2)],
+                "{is}"
+            );
+            assert_eq!(is["sound"], if is_silent { "file" } else { "inside" });
+            let bytes = |name: &str| std::fs::read(folder.join(name)).expect("reads");
+            let plain = |ending: &str| match n {
+                0 => format!("plain.{ending}"),
+                n => format!("plain {}.{ending}", n + 1),
+            };
+            assert!(is_film(&folder.join(name("mp4"))));
+            assert!(bytes(&name("mp4")) == bytes(&plain("mp4")), "another film");
+            sizes += 2 * bytes(&name("mp4")).len() as u64;
+            if is_silent {
+                assert!(
+                    bytes(&name("wav")) == bytes(&plain("wav")),
+                    "it sounds otherwise"
+                );
+                sizes += 2 * bytes(&name("wav")).len() as u64;
+            }
+            assert_eq!(s.a.app.host.door.videos().used().0, sizes);
+            // Never more than one film of this size may need.
+            assert!(counted < 4_000_000, "{counted}");
+        }
+        let all = names(&folder);
+        assert_eq!(all.len(), 6, "{all:?}");
+    }
+
     /// Whoever stops it, and however: nothing of it is left, and the program is told.
     #[test]
     #[ignore = "needs TMDS_ROM"]
@@ -1558,6 +1632,16 @@ mod videos {
         lines.dedup();
         let told = [json!("track"), Json::Null, json!("jobs.finished")];
         assert_eq!(lines, told);
+        // That it is made again is told at once, too: it is the same job, and counts from 0.
+        crate::films::stand_still(&[Some(20), None]);
+        let (done, events) = rpc.ask(&mut s, "video.export", small("Again"));
+        assert_eq!(done["file"], "Again.mp4");
+        let ours = |e: &&Json| e["method"] == "jobs.changed" && e["params"]["job"] == done["job"];
+        let told: Vec<&Json> = events.iter().filter(ours).map(|e| &e["params"]).collect();
+        let tries: Vec<_> = told.iter().filter_map(|p| p["attempt"].as_u64()).collect();
+        assert!(tries.is_sorted() && tries.first() == Some(&1), "{told:?}");
+        let second = told.iter().find(|p| p["attempt"] == 2).expect("told");
+        assert_eq!(second["done"], 0);
         // One line of a terminal.
         let tmds = tmds().to_string_lossy().into_owned();
         let args = [
@@ -1609,7 +1693,16 @@ mod videos {
         );
         rpc.end();
         let all = names(&folder);
-        assert_eq!(all, ["Late.mp4", "Seen.mp4", "Slowly 2.mp4", "Slowly.mp4"]);
+        assert_eq!(
+            all,
+            [
+                "Again.mp4",
+                "Late.mp4",
+                "Seen.mp4",
+                "Slowly 2.mp4",
+                "Slowly.mp4"
+            ]
+        );
         assert!(all.iter().all(|n| is_film(&folder.join(n))));
     }
 

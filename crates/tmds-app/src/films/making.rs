@@ -13,6 +13,12 @@ use super::{Order, To, progress, sentence};
 use crate::tracks::film::{Pictures, RaceFilm, Sound};
 use crate::widgets::button_here;
 
+/// So often a film whose encoder stands still ([`Error::Stuck`]) is made again by itself, from the beginning.
+const AGAIN: u8 = 1;
+/// So long the second try waits at most until the files of the first are gone. A drive that has gone may never answer; then the second one says so itself.
+#[cfg(not(target_arch = "wasm32"))]
+const FILES: Duration = Duration::from_secs(60);
+
 /// A film with any encoder.
 trait Goes {
     fn go(&mut self, more: &mut dyn FnMut() -> bool) -> Result<Turn<Made>, Error>;
@@ -98,8 +104,38 @@ impl Pace {
     }
 }
 
+/// All that a film is made of. It is a copy of what was chosen, so a second try is the same film, whatever is on the screen by then.
+struct Recipe {
+    race: RaceFilm,
+    settings: Settings,
+    found: Option<Found>,
+    to: To,
+}
+
+impl Recipe {
+    fn film(&self) -> Result<Box<dyn Goes>, Error> {
+        let sound = || self.race.sound(self.settings.clock());
+        let sound = self.settings.sound.then(sound).transpose();
+        let film = Parts {
+            sound: sound.map_err(Error::Source)?,
+            race: &self.race,
+            settings: &self.settings,
+        };
+        let to = self.to.clone();
+        match &self.found {
+            None => film.pictures(to),
+            Some(found) => film.video(found, to),
+        }
+    }
+}
+
 pub struct Making {
     film: Box<dyn Goes>,
+    recipe: Recipe,
+    /// 1, or 2 while it is made again.
+    attempt: u8,
+    /// The encoder has stood still, and the next try has not begun. Since when: what the last one has written may need gigabytes, and goes first.
+    between: Option<Instant>,
     /// The film, once it is there and only its sound is not.
     made: Option<Made>,
     beside: Option<Beside>,
@@ -124,29 +160,30 @@ impl Making {
             sound: can_be_heard && offer.is_none_or(|o| o.sound),
             ..order.settings()
         };
-        let sound = || race.sound(settings.clock()).map_err(Error::Source);
         let beside = if can_be_heard && !settings.sound {
             let wav = Wav::new(&settings.clock());
-            let sound = sound()?;
+            let sound = race.sound(settings.clock()).map_err(Error::Source)?;
             Some(Beside { wav, sound })
         } else {
             None
         };
-        let film = Parts {
-            sound: settings.sound.then(sound).transpose()?,
-            race: &race,
-            settings: &settings,
+        let is_heard = settings.sound;
+        let recipe = Recipe {
+            race,
+            settings,
+            found,
+            to,
         };
-        let film = match found {
-            None => film.pictures(to)?,
-            Some(found) => film.video(&found, to)?,
-        };
+        let film = recipe.film()?;
         Ok(Self {
             cancel: film.cancel(),
             film,
+            recipe,
+            attempt: 1,
+            between: None,
             made: None,
             beside,
-            is_heard: settings.sound,
+            is_heard,
             writing: None,
             since: Instant::now(),
             pace: Pace::default(),
@@ -162,8 +199,25 @@ impl Making {
     }
 
     pub fn go(&mut self, more: &mut dyn FnMut() -> bool) -> Result<Turn<Finished>, Error> {
+        if let Some(since) = self.between {
+            if self.cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            if !is_cleared_away(since) {
+                return Ok(Turn::Waiting);
+            }
+            self.begin_again()?;
+        }
         if self.made.is_none() {
-            let turn = self.film.go(more)?;
+            let turn = match self.film.go(more) {
+                Err(Error::Stuck) if self.attempt <= AGAIN => {
+                    log::info!("the video encoder stood still: the video is made again");
+                    self.attempt += 1;
+                    self.between = Some(Instant::now());
+                    return Ok(Turn::Waiting);
+                }
+                turn => turn?,
+            };
             let pictures = self.film.progress().pictures;
             self.pace.turn(self.since.elapsed(), pictures);
             match turn {
@@ -196,6 +250,23 @@ impl Making {
         }))
     }
 
+    /// From the first picture on, after an encoder that has stood still.
+    fn begin_again(&mut self) -> Result<(), Error> {
+        self.between = None;
+        self.recipe.race.again();
+        self.film = self.recipe.film()?;
+        self.cancel = self.film.cancel();
+        // How fast the first try was says nothing.
+        self.pace = Pace::default();
+        Ok(())
+    }
+
+    /// Which try this is, from 1 on.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn attempt(&self) -> u8 {
+        self.attempt
+    }
+
     /// Goes on with the sound that is a file of its own. `None`: it is not there yet, or there is none.
     fn sound_beside(&mut self, more: &mut dyn FnMut() -> bool) -> Result<Option<Made>, Error> {
         if let Some(w) = &mut self.writing {
@@ -223,21 +294,38 @@ impl Making {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn pictures(&self) -> (u64, u64) {
         let p = self.film.progress();
-        (p.pictures, p.of)
+        // What the try before had is gone.
+        (
+            if self.between.is_some() {
+                0
+            } else {
+                p.pictures
+            },
+            p.of,
+        )
     }
 
     pub fn words(&self) -> String {
         if self.made.is_some() {
             return "The video is saved. Saving its sound as a file of its own".into();
         }
+        let again = "The video encoder stood still. Making it again.";
+        if self.between.is_some() {
+            return again.into();
+        }
         let p = self.film.progress();
-        progress(&p, self.pace.left(p.pictures, p.of))
+        let now = progress(&p, self.pace.left(p.pictures, p.of));
+        match self.attempt {
+            1 => now,
+            _ => format!("{again} {now}"),
+        }
     }
 
     /// For how long nothing has gone on.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn quiet(&self) -> Duration {
-        self.film.quiet()
+        self.between
+            .map_or_else(|| self.film.quiet(), |since| since.elapsed())
     }
 
     /// How far it is: other words after every step.
@@ -247,11 +335,29 @@ impl Making {
             stage, pictures, ..
         } = self.film.progress();
         let (made, writing) = (self.made.is_some(), self.writing.is_some());
-        format!("{stage:?} {pictures}, film {made}, its sound {writing}")
+        let attempt = self.attempt;
+        if self.between.is_some() {
+            return format!("before try {attempt}");
+        }
+        format!("{stage:?} {pictures}, film {made}, its sound {writing}, in try {attempt}")
     }
 
     pub fn warning(&self) -> Option<String> {
+        if self.between.is_some() {
+            return None;
+        }
         self.film.progress().warning
+    }
+}
+
+/// Whether what a try has left is gone, or nobody waits for that any longer. A browser has it in its memory and has let go of it already.
+fn is_cleared_away(since: Instant) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    return tmds_video::beside::wait_for_all(Duration::ZERO) || since.elapsed() >= FILES;
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = since;
+        true
     }
 }
 
@@ -270,8 +376,129 @@ impl Parts<'_> {
     ) -> Result<Box<dyn Goes>, Error> {
         let gpu = Some(self.race.gpu());
         let pictures = self.race.pictures();
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let (encoder, time) = still::Still::new(encoder);
         let film = Film::new(self.settings, pictures, self.sound, encoder, gpu)?;
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let film = match time {
+            Some(time) => film.with_time(time),
+            None => film,
+        };
         Ok(Box::new(With { film, made }))
+    }
+}
+
+/// For tests: encoders that stand still.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub mod still {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    use tmds_video::{Encoder, Error, Pixels};
+
+    thread_local! {
+        static NEXT: RefCell<VecDeque<Option<u64>>> = const { RefCell::new(VecDeque::new()) };
+    }
+
+    /// The next films of this thread, one after the other: their encoders stand still after so many pictures, or not at all. Later ones do not.
+    pub fn stand_still(after: &[Option<u64>]) {
+        NEXT.with(|n| *n.borrow_mut() = after.iter().copied().collect());
+    }
+
+    /// An encoder that takes nothing more from some picture on, and says nothing. What it has written so far is there.
+    pub struct Still<E> {
+        encoder: E,
+        after: u64,
+        given: u64,
+        /// Seconds that have gone by while it stood still: one with every look at the clock.
+        seconds: Arc<AtomicU64>,
+    }
+
+    type Time = Box<dyn Fn() -> Duration + Send>;
+
+    impl<E> Still<E> {
+        /// And the clock for its film, if it will stand still: nobody waits for two minutes here.
+        pub fn new(encoder: E) -> (Self, Option<Time>) {
+            let after = NEXT.with(|n| n.borrow_mut().pop_front()).flatten();
+            let seconds = Arc::<AtomicU64>::default();
+            let clock = Arc::clone(&seconds);
+            let time = move || match clock.load(Ordering::Relaxed) {
+                0 => Duration::ZERO,
+                _ => Duration::from_secs(clock.fetch_add(1, Ordering::Relaxed)),
+            };
+            let new = Self {
+                encoder,
+                after: after.unwrap_or(u64::MAX),
+                given: 0,
+                seconds,
+            };
+            (new, after.map(|_| Box::new(time) as Time))
+        }
+
+        fn is_still(&self) -> bool {
+            self.given >= self.after
+        }
+    }
+
+    impl<E: Encoder> Encoder for Still<E> {
+        type Made = E::Made;
+
+        fn pixels(&self) -> Pixels {
+            self.encoder.pixels()
+        }
+        fn wants_picture(&self) -> bool {
+            !self.is_still() && self.encoder.wants_picture()
+        }
+        fn wants_sound(&self) -> bool {
+            !self.is_still() && self.encoder.wants_sound()
+        }
+        fn picture(&mut self, number: u64, pixels: &[u8]) -> Result<(), Error> {
+            self.given += 1;
+            if self.is_still() {
+                self.seconds.store(1, Ordering::Relaxed);
+            }
+            self.encoder.picture(number, pixels)
+        }
+        fn sound(&mut self, samples: &[[f32; 2]]) -> Result<(), Error> {
+            self.encoder.sound(samples)
+        }
+        fn end_of_pictures(&mut self) -> Result<(), Error> {
+            self.encoder.end_of_pictures()
+        }
+        fn end_of_sound(&mut self) -> Result<(), Error> {
+            self.encoder.end_of_sound()
+        }
+        fn poll(&mut self) -> Result<Option<E::Made>, Error> {
+            if self.is_still() {
+                return Ok(None);
+            }
+            self.encoder.poll()
+        }
+        fn can_stop(&mut self) -> bool {
+            self.encoder.can_stop()
+        }
+        fn stop(&mut self) {
+            self.encoder.stop();
+        }
+        fn saving(&self) -> Option<(u64, u64)> {
+            self.encoder.saving()
+        }
+        fn pulse(&self) -> u64 {
+            if self.is_still() {
+                0
+            } else {
+                self.encoder.pulse()
+            }
+        }
+        fn is_encoding(&self) -> bool {
+            self.is_still() || self.encoder.is_encoding()
+        }
+        fn warning(&self) -> Option<String> {
+            self.encoder.warning()
+        }
     }
 }
 

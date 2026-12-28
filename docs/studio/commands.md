@@ -402,7 +402,7 @@ An event says that something changed, not what everything is now. Each has the s
 | `playback.changed` | play, pause, seek, speed, end reached, begins or ends waiting | state, step |
 | `playback.position` | while playing, at most ten per second | step, race time |
 | `files.changed`, `library.changed`, `project.changed` | | ids |
-| `jobs.changed`, `jobs.finished` | **Built.** the first for videos, at most four times a second, and at once when something holds it back or does not any more | `job`, `done`, `of`, `waits_for`; `job`, `state`, `ghost` |
+| `jobs.changed`, `jobs.finished` | **Built.** the first for videos, at most four times a second, and at once when something holds it back or does not any more, or when it is made again | `job`, `done`, `of`, `waits_for`, `attempt`; `job`, `state`, `ghost` |
 | `rights.changed` | **Built.** the person has allowed something in the app, or taken it back | `app`, as in `app.hello` |
 | `notices.added` | | notice |
 | `drive.checkpoint`, `drive.finished` | M15 | step, race time |

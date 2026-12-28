@@ -122,7 +122,7 @@ pub const HELP: &[Help] = &[
     row(
         "jobs.get",
         r#"{ "job": "j1" }"#,
-        "`job`, `state` (`running`, `done`, `failed`), `ghost` that it has made, `error`. Of a video also `done` and `of`, in pictures (after the last one the file is put together), `waits_for`: what holds it back, the person's `drive`, their own `video`, or its `track`, which is still being built; and when it is there `file`: its name, `size`, `sound`: `inside`, `file` or `none`, `sound_file`, and `warning` if something of it is not as you wanted.",
+        "`job`, `state` (`running`, `done`, `failed`), `ghost` that it has made, `error`. Of a video also `done` and `of`, in pictures (after the last one the file is put together), `waits_for`: what holds it back, the person's `drive`, their own `video`, or its `track`, which is still being built, and `attempt`: 1, or 2 if the encoder stood still and the app has begun again by itself, with `done` from 0 on; and when it is there `file`: its name, `size`, `sound`: `inside`, `file` or `none`, `sound_file`, and `warning` if something of it is not as you wanted.",
     ),
     row(
         "jobs.wait",

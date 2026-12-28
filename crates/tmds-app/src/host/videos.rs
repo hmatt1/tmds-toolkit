@@ -184,6 +184,10 @@ mod tests {
         v.has_begun(one, 12_000_000_000);
         v.count(&s);
         assert_eq!(v.left(), 8_000_000_000);
+        // Made again it is the same one: what the first try had written is gone.
+        s.film_is_made_again(one, 2);
+        v.count(&s);
+        assert_eq!((v.left(), v.used().0), (8_000_000_000, 0));
         s.end_film(one, film(9_000_000_000));
         v.has_begun(other, 11_000_000_000);
         v.count(&s);

@@ -18,7 +18,6 @@ What 1.0.0 does not have. Nobody is working on *Later* and nobody has promised i
 - Graphs over a whole drive in the physics lab. [physics-lab.md](studio/physics-lab.md) 8
 - *Save as a file* beside every drive in the library. [finding-things.md](studio/finding-things.md) 2, number 4
 - Pictures side by side with the game in an emulator. [verification.md](verification.md)
-- A video whose encoder stood still begins again by itself; today it is given up after two minutes, and says so. [video.md](studio/video.md)
 
 **Building**
 - Copying, turning or mirroring a part of a track. [track-builder.md](studio/track-builder.md)

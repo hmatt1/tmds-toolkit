@@ -568,6 +568,16 @@ impl RaceFilm {
         (race.screen.rs.device.clone(), race.screen.rs.queue.clone())
     }
 
+    /// Before the same film is made once more from its beginning. Each picture and each step is worked out from where it is, but what egui remembers of the first try is not to be in the
+    /// second.
+    pub fn again(&self) {
+        let mut race = self.0.borrow_mut();
+        let ctx = egui::Context::default();
+        ctx.set_theme(race.ctx.theme());
+        race.ctx = ctx;
+        (race.is_settled, race.drawn) = (false, false);
+    }
+
     pub fn pictures(&self) -> Pictures {
         Pictures(Rc::clone(&self.0))
     }

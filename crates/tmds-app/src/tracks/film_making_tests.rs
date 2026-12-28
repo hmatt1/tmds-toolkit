@@ -16,7 +16,7 @@ use super::film_tests::{pixels, settle_whole};
 #[cfg(windows)]
 use super::ghost_tests::rom_view;
 use super::ghost_tests::{frame, settle, view};
-use crate::films::{Ends, Films, Order, To, Whose};
+use crate::films::{Ends, Films, Order, To, Whose, stand_still};
 use crate::sounds::output::output;
 use crate::sounds::race::RaceSound;
 use crate::test_gpu::Gpu;
@@ -531,6 +531,148 @@ fn a_cancelled_film_leaves_nothing() {
     assert_eq!(place.names(), Vec::<String>::new());
 }
 
+/// What the line at the bottom says of a film that is made again.
+const AGAIN: &str = "The video encoder stood still. Making it again. Saving a video: ";
+
+/// What a program or a person is told of a job.
+fn job(w: &Window, who: Caller, answer: &Json) -> Json {
+    let ask = json!({ "job": answer["job"] });
+    let shell = w.host.shell();
+    let is = shell.session().call(who, "jobs.get", ask);
+    is.expect("known")
+}
+
+/// Until the film is made once more, and has some pictures again.
+fn until_it_begins_again(w: &mut Window, v: &mut TracksView, films: &Films) {
+    let patience = Patience::new();
+    while !films.step().ends_with("in try 2") {
+        turn(w, v, films);
+        patience.check_steps("another try", films.step());
+    }
+}
+
+/// The encoder stands still in the middle. The film begins again by itself, and is the one that was asked for: whatever is on the screen by then.
+#[test]
+fn a_film_whose_encoder_stands_still_is_made_again() {
+    let Some(gpu) = gpu("a_film_whose_encoder_stands_still_is_made_again") else {
+        return;
+    };
+    let place = Place::new("again");
+    let (mut w, mut v, films) = made_up(&gpu);
+    let to = place.0.join("one");
+    begin(&w, &v, &films, small(), path(&to));
+    finish(&mut w, &mut v, &films);
+    let want = all_of(&to);
+    assert_eq!(want.len(), 12);
+
+    stand_still(&[Some(5), None]);
+    let to = place.0.join("two");
+    let answer = begin(&w, &v, &films, small(), path(&to));
+    let patience = Patience::new();
+    while job(&w, Caller::Person, &answer)["done"] != 5 {
+        turn(&mut w, &mut v, &films);
+        patience.check_steps("some pictures", films.step());
+    }
+    assert_eq!(job(&w, Caller::Person, &answer)["attempt"], 1);
+    // Another ghost, another camera, and then no race at all.
+    v.playback.run(GhostsFollow::of(Medal::Bronze));
+    v.set_mode(Mode::Overview);
+    v.playback.play();
+    turn(&mut w, &mut v, &films);
+    v.playback.open(None);
+    until_it_begins_again(&mut w, &mut v, &films);
+    // It counts from the beginning again, and says why.
+    let is = job(&w, Caller::Person, &answer);
+    assert_eq!(
+        [&is["state"], &is["attempt"], &is["of"]],
+        [&json!("running"), &json!(2), &json!(11)]
+    );
+    assert!(is["done"].as_u64() < Some(5), "{is}");
+    w.frame(Vec::new(), |ui| films.line(ui));
+    assert!(w.text.contains(AGAIN), "{}", w.text);
+    let told = finish(&mut w, &mut v, &films);
+    assert_eq!(told, ("Saved as two.".into(), false));
+    assert!(all_of(&to) == want, "it is another film");
+    assert_eq!(place.names(), ["one", "two"]);
+    let is = job(&w, Caller::Person, &answer);
+    assert_eq!(
+        [&is["state"], &is["file"], &is["attempt"]],
+        [&json!("done"), &json!("two"), &json!(2)]
+    );
+}
+
+/// If it stands still once more, that is that: it is said, and nothing is left. And whoever cancels is heard, also while it stands still, and while it is made again.
+#[test]
+fn a_film_is_made_again_once_and_can_be_cancelled() {
+    let Some(gpu) = gpu("a_film_is_made_again_once_and_can_be_cancelled") else {
+        return;
+    };
+    let place = Place::new("twice");
+    let (mut w, mut v, films) = made_up(&gpu);
+    // The third would go well, but there is none.
+    stand_still(&[Some(5), Some(3), None]);
+    let answer = begin(&w, &v, &films, small(), path(&place.0.join("a")));
+    let (text, is_error) = finish(&mut w, &mut v, &films);
+    assert!(is_error, "{text}");
+    assert_eq!(
+        text,
+        "No video was saved. The video encoder stood still for 2 minutes, so the video was given up. Nothing of it is left. Try again."
+    );
+    let is = job(&w, Caller::Person, &answer);
+    assert_eq!(
+        [&is["state"], &is["attempt"], &is["error"]["data"]["why"]],
+        [&json!("failed"), &json!(2), &json!("encoder")],
+        "{is}"
+    );
+    wait_for_the_files();
+    assert_eq!(place.names(), Vec::<String>::new());
+
+    // While it stands still, between the two tries, and in the second.
+    for when in 0..3 {
+        stand_still(&[Some(5), Some(3)]);
+        let answer = begin(&w, &v, &films, small(), path(&place.0.join("b")));
+        let patience = Patience::new();
+        while job(&w, Caller::Person, &answer)["done"] != 5 {
+            turn(&mut w, &mut v, &films);
+            patience.check_steps("some pictures", films.step());
+        }
+        // A disk that takes its time: the second try waits for it, and the window does not.
+        let (disk, slow) = std::sync::mpsc::channel::<()>();
+        if when == 1 {
+            let _ = tmds_video::beside::beside(move || slow.recv()).expect("a thread");
+            while films.step() != "before try 2" {
+                turn(&mut w, &mut v, &films);
+                patience.check_steps("the end of the first try", films.step());
+            }
+            for _ in 0..5 {
+                turn(&mut w, &mut v, &films);
+            }
+            assert_eq!(films.step(), "before try 2");
+            let is = job(&w, Caller::Person, &answer);
+            assert_eq!([&is["done"], &is["attempt"]], [&json!(0), &json!(2)]);
+        } else if when == 2 {
+            until_it_begins_again(&mut w, &mut v, &films);
+        }
+        w.frame(Vec::new(), |ui| films.line(ui));
+        let says = |what: &str| w.text.contains(what);
+        assert_eq!(
+            [says("Making it again."), says(AGAIN)],
+            [when > 0, when == 2],
+            "{}",
+            w.text
+        );
+        w.click("Cancel", |ui| films.line(ui));
+        turn(&mut w, &mut v, &films);
+        assert!(!films.is_busy(), "at once");
+        let (text, is_error) = films.told().expect("a word");
+        assert!(text.contains("cancelled") && !is_error, "{text}");
+        drop(disk);
+        wait_for_the_files();
+        assert_eq!(place.names(), Vec::<String>::new());
+    }
+    stand_still(&[]);
+}
+
 /// The person's film comes first: a program's waits meanwhile, goes on after it, and can be stopped while it waits.
 #[test]
 fn the_persons_film_comes_before_a_programs() {
@@ -558,14 +700,20 @@ fn the_persons_film_comes_before_a_programs() {
         )
     };
     let state = |w: &Window, job| w.host.shell().session().job(job).cloned();
-    for stops in [false, true] {
-        let [theirs, mine] = [format!("theirs {stops}"), format!("mine {stops}")];
+    // The last time the encoder has stood still for theirs, and it is being made again when the person wants one.
+    for (stops, stands_still) in [(false, false), (true, false), (false, true), (true, true)] {
+        let of = format!("{stops} {stands_still}");
+        let [theirs, mine] = [format!("theirs {of}"), format!("mine {of}")];
+        stand_still(if stands_still { &[Some(5)] } else { &[] });
         let (begun, theirs_job) = begin(&w, &v, &theirs, 300, Some("a program"));
         begun.expect("begins");
         let patience = Patience::new();
         while !place.0.join(&theirs).exists() {
             turn(&mut w, &mut v, &films);
             patience.check_steps("its first picture", films.step());
+        }
+        if stands_still {
+            until_it_begins_again(&mut w, &mut v, &films);
         }
         assert!(films.is_busy() && !films.is_busy_for_the_person());
         let (busy, _) = begin(&w, &v, "another", 40, Some("another program"));
@@ -596,6 +744,11 @@ fn the_persons_film_comes_before_a_programs() {
         if !stops {
             assert_eq!(state(&w, theirs_job), Some(JobState::Running));
         }
+        let attempt = |job| w.host.shell().session().film_attempt(job);
+        assert_eq!(
+            [theirs_job, mine_job].map(attempt),
+            [Some(1 + u8::from(stands_still)), Some(1)]
+        );
         let (text, _) = finish(&mut w, &mut v, &films);
         wait_for_the_files();
         assert_eq!(

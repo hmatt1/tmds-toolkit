@@ -107,8 +107,8 @@ impl Seen {
     }
 }
 
-/// How many pictures of a video are done, of how many, and what holds it back.
-type HowFar = (u64, u64, Option<&'static str>);
+/// How many pictures of a video are done, of how many, what holds it back, and which try it is.
+type HowFar = (u64, u64, Option<&'static str>, Option<u8>);
 
 /// While the clock runs, it is told of so often and no more.
 const RUNNING: Duration = Duration::from_millis(250);
@@ -363,16 +363,21 @@ impl Seat {
             let Some((done, of)) = session.film_progress(id) else {
                 continue;
             };
-            let now: HowFar = (done, of, session.film_waits_for(id));
+            let now: HowFar = (
+                done,
+                of,
+                session.film_waits_for(id),
+                session.film_attempt(id),
+            );
             let was = self.films.get(&id);
-            // That it is held back, or goes on again, is told at once.
+            // That it is held back, goes on again or begins again is told at once.
             if was.is_none_or(|(was, told)| {
-                was.2 != now.2 || *was != now && told.elapsed() >= RUNNING
+                (was.2, was.3) != (now.2, now.3) || *was != now && told.elapsed() >= RUNNING
             }) {
                 self.films.insert(id, (now, Instant::now()));
                 tell(
                     EventName::Progress,
-                    json!({ "job": id.to_string(), "done": now.0, "of": now.1, "waits_for": now.2 }),
+                    json!({ "job": id.to_string(), "done": now.0, "of": now.1, "waits_for": now.2, "attempt": now.3 }),
                 );
             }
         }

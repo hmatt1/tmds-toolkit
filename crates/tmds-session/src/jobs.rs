@@ -127,6 +127,8 @@ pub(crate) enum Over {
 pub(crate) struct FilmJob {
     /// How many of its pictures are in it, and of how many.
     pub progress: Option<(u64, u64)>,
+    /// Which try it is: 0 and 1 are the first one.
+    pub attempt: u8,
     /// Nobody wants it any more. Whoever makes it ends it: a film that has just been finished is there all the same.
     pub off: Option<OffBy>,
     /// What it is held back by: `drive`, `video`, `track`.

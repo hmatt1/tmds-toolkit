@@ -2660,6 +2660,8 @@ pub struct JobIs {
     pub done: Option<u64>,
     /// And how many it will have.
     pub of: Option<u64>,
+    /// Of a video: 1, or 2 if the encoder stood still and it was begun again by itself. Then `done` counts from 0 again.
+    pub attempt: Option<u8>,
     /// What holds it back while it is `running`: the person's `drive`, their own `video`, or its `track`, which is still being built.
     pub waits_for: Option<&'static str>,
     /// Where the sound of a video that is there is: `inside`, a `file` beside it, or `none`.
@@ -2693,6 +2695,7 @@ impl JobsGet {
             sound_file: sound.and_then(|f| last_part(&f.path)),
             done: progress.map(|p| p.0),
             of: progress.map(|p| p.1),
+            attempt: s.film_attempt(self.job),
             waits_for: s.film_waits_for(self.job),
             sound: made.map(crate::film::FilmMade::sound_is),
             warning: made.and_then(|m| m.warning.clone()),
