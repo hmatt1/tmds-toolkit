@@ -3832,7 +3832,7 @@ dependencies = [
 
 [[package]]
 name = "tmds-app"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "bytemuck",
  "cpal",
@@ -3863,7 +3863,7 @@ dependencies = [
 
 [[package]]
 name = "tmds-cli"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "clap",
  "serde_json",
@@ -3877,7 +3877,7 @@ dependencies = [
 
 [[package]]
 name = "tmds-core"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "crc32fast",
  "lzo",
@@ -3890,7 +3890,7 @@ dependencies = [
 
 [[package]]
 name = "tmds-files"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "thiserror 2.0.21",
  "tmds-core",
@@ -3899,7 +3899,7 @@ dependencies = [
 
 [[package]]
 name = "tmds-models"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "crc32fast",
  "jpeg-decoder",
@@ -3914,7 +3914,7 @@ dependencies = [
 
 [[package]]
 name = "tmds-oracle"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "cc",
  "sha1_smol",
@@ -3926,7 +3926,7 @@ dependencies = [
 
 [[package]]
 name = "tmds-py"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "numpy",
  "pyo3",
@@ -3937,7 +3937,7 @@ dependencies = [
 
 [[package]]
 name = "tmds-render"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "bytemuck",
  "naga",
@@ -3948,7 +3948,7 @@ dependencies = [
 
 [[package]]
 name = "tmds-rpc"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "interprocess",
  "miniz_oxide 0.9.1",
@@ -3964,7 +3964,7 @@ dependencies = [
 
 [[package]]
 name = "tmds-session"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3974,7 +3974,7 @@ dependencies = [
 
 [[package]]
 name = "tmds-sim"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "rayon",
  "tmds-core",
@@ -3982,7 +3982,7 @@ dependencies = [
 
 [[package]]
 name = "tmds-video"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "crc32fast",
  "js-sys",

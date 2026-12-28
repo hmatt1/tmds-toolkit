@@ -6,7 +6,7 @@ against that code before any decoder is written (see [docs/verification.md](docs
 
 **Status, December 2026:** M0 to M9 are done, and nearly all of [TMDS Studio](#m10-to-m20-tmds-studio) and of [your own tracks and blocks](#m21-to-m25-build-your-own-tracks-and-blocks) is there: driving, ghosts, editing a drive, the physics lab, videos, building tracks and blocks and putting them into copies of
 your own game, tracks of Nations Forever, scripts, and training an AI. You can try nearly all of it [in your browser](https://hmatt1.github.io/tmds-toolkit/).
-**This is 1.0.1:** [what one can do with it](CHANGELOG.md). What may come later and what we have dropped: [docs/backlog.md](docs/backlog.md). Never compared so far:
+**This is 1.1.0:** [what one can do with it](CHANGELOG.md). What may come later and what we have dropped: [docs/backlog.md](docs/backlog.md). Never compared so far:
 
 - **What is drawn,** side by side with the game in an emulator: only in part. The driving has been compared that way, with 206 recorded drives.
 - **A save that somebody has filled over the years.** The code that reads your tracks agrees with the game's own, and a track built in the game's editor, in an emulator, was read and drives the same.

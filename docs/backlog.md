@@ -1,6 +1,6 @@
 # Backlog
 
-What 1.0.1 does not have. Nobody is working on *Later* and nobody has promised it; *Dropped* is not coming. Behind each line is where it was thought about.
+What 1.1.0 does not have. Nobody is working on *Later* and nobody has promised it; *Dropped* is not coming. Behind each line is where it was thought about.
 **Missing something, or want to build one of these?** [Tell us](https://github.com/hmatt1/tmds-toolkit/issues).
 
 ## Please try, and tell us
