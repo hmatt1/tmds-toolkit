@@ -346,7 +346,8 @@ fn saving() {
     let (name, bytes) = v.saver.saved.last().expect("a file");
     assert_eq!(name, "horn_02_horn.wav");
     assert_eq!((&bytes[..4], bytes.len()), (&b"RIFF"[..], 44 + 2 * 5000));
-    assert!(w.text.contains("Saved as horn_02_horn.wav."), "{}", w.text);
+    let told = crate::save::take_told(&w.ctx);
+    assert_eq!(told, [Ok("Saved as horn_02_horn.wav.".to_owned())]);
 }
 
 #[test]

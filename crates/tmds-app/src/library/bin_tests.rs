@@ -357,8 +357,9 @@ fn a_held_key_presses_one_button() {
     for _ in 0..60 {
         a.key(egui::Key::Enter, true);
     }
-    assert!(!a.w.text.contains("The first."), "{}", a.w.text);
-    a.says("The second.");
+    // The new one is on top.
+    assert!(!a.w.text.contains("The second."), "{}", a.w.text);
+    a.says("The first.");
 }
 
 /// Three removed one after the other are three actions: Undo takes back the last, and the message shows the way to the rest. Many at once are one.

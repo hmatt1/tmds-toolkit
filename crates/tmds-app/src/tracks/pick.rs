@@ -528,7 +528,8 @@ impl TracksView {
             let number = s
                 .building
                 .open()
-                .or_else(|| s.building.with_id(self.builder.last_one()?));
+                .or_else(|| s.building.with_id(self.builder.last_one()?))
+                .or(self.builder.just_built);
             number.and_then(|n| {
                 let (t, record) = (s.doc.built(n)?, s.building.record(n)?);
                 Some((t.name.to_string(), s.building.kit()?.source(t, record)))

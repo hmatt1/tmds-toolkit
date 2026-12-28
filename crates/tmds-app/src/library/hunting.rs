@@ -56,6 +56,8 @@ pub struct Hunt {
     in_file: Vec<String>,
     /// So many were not stored when somebody has last read that on a phone: other messages come before it then.
     read: usize,
+    /// So many were not stored when somebody has put that line away over a picture: a small button is left of it.
+    folded: usize,
     /// The window goes as soon as everything is written.
     #[cfg(not(target_arch = "wasm32"))]
     closes: bool,
@@ -256,7 +258,7 @@ impl TmdsApp {
         }
     }
 
-    fn is_in_a_browser(&self) -> bool {
+    pub(in crate::app) fn is_in_a_browser(&self) -> bool {
         #[cfg(test)]
         if self.desk.hunt.as_in_a_browser {
             return true;
@@ -374,11 +376,23 @@ impl TmdsApp {
     }
 
     /// The line in every view, for as long as finished drives are only here. `whole`: with what can be done. Nobody clicks while they drive.
-    pub(super) fn only_here_bar(&mut self, ui: &mut egui::Ui, whole: bool) {
+    /// `folds`: it lies over a picture, and can be made small there. It never goes.
+    pub(super) fn only_here_bar(&mut self, ui: &mut egui::Ui, whole: bool, folds: bool) {
         let Some(because) = self.because() else {
             return;
         };
         let n = self.only_here().count();
+        self.desk.hunt.folded = self.desk.hunt.folded.min(n);
+        if folds && self.desk.hunt.folded == n {
+            let text = match n {
+                1 => "1 drive is not stored".to_owned(),
+                n => format!("{n} drives are not stored"),
+            };
+            if ui.button(text).clicked() {
+                self.desk.hunt.folded = 0;
+            }
+            return;
+        }
         let why = match because {
             Because::IsFull { bin: false } => "your library is full",
             Because::IsFull { bin: true } => "your library is full with what is in its recycle bin",
@@ -436,10 +450,11 @@ impl TmdsApp {
                 act = Some(Act::OpenLibrary);
             }
             // It comes again after them, and at once when there are more.
-            is_read = others_wait && ui.button("OK").clicked();
+            is_read = (others_wait || folds) && ui.button("OK").clicked();
         });
         if is_read {
             self.desk.hunt.read = n;
+            self.desk.hunt.folded = if folds { n } else { 0 };
         }
         if save {
             let ctx = ui.ctx().clone();

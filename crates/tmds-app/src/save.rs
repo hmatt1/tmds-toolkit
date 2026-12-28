@@ -93,6 +93,8 @@ pub struct Saver {
     /// A dialog is open or a file is being written.
     busy: bool,
     message: Option<Result<String, String>>,
+    /// That message is on its way to the others of the app.
+    is_told: bool,
     #[cfg(test)]
     pub saved: Vec<(String, Vec<u8>)>,
     /// As with a real dialog: nothing comes back before [`Saver::answers`].
@@ -115,7 +117,7 @@ impl Saver {
             | Kind::Pack => safe_name(name),
         };
         let file = format!("{name}.{}", kind.extension());
-        self.message = None;
+        (self.message, self.is_told) = (None, false);
         self.deliver(ctx, file, kind, bytes);
     }
 
@@ -163,7 +165,7 @@ impl Saver {
 
     /// Something could not even be made into a file.
     pub fn fail(&mut self, why: String) {
-        self.message = Some(Err(why));
+        (self.message, self.is_told) = (Some(Err(why)), false);
     }
 
     /// Forgets the last message: it was about something else.
@@ -217,6 +219,23 @@ impl Saver {
             .clicked()
     }
 
+    /// Gives what became of the last file to the app, which says it where all messages are: below a button it would push away what comes after that.
+    pub fn tell(&mut self, ctx: &egui::Context) {
+        self.poll();
+        let Some(message) = &self.message else {
+            self.is_told = false;
+            return;
+        };
+        if !std::mem::replace(&mut self.is_told, true) {
+            let message = message.clone();
+            ctx.data_mut(|d| {
+                d.get_temp_mut_or_default::<Vec<Result<String, String>>>(told_id())
+                    .push(message);
+            });
+            ctx.request_repaint();
+        }
+    }
+
     /// What became of the last file, if there is anything to say.
     pub fn show_message(&self, ui: &mut egui::Ui) {
         match &self.message {
@@ -229,6 +248,16 @@ impl Saver {
             None => {}
         }
     }
+}
+
+fn told_id() -> egui::Id {
+    egui::Id::unique("what became of files")
+}
+
+/// What pages have told with [`Saver::tell`].
+pub fn take_told(ctx: &egui::Context) -> Vec<Result<String, String>> {
+    ctx.data_mut(|d| d.remove_temp(told_id()))
+        .unwrap_or_default()
 }
 
 /// Letters, digits, `-` and `_`; everything else becomes `_`, so that every system takes the name.

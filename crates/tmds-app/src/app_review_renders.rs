@@ -1157,6 +1157,20 @@ fn write_layout_renders() {
         a.save("92_builder_after");
         a.click("More");
         a.save("93_builder_more");
+        // Messages over the lower edge of a page: one that goes by itself, and one that stays.
+        a.close();
+        a.go(Page::Build);
+        a.app.tell("Saved as night.ghostpack.".into(), None);
+        a.app.only_confirms();
+        a.settle();
+        a.save("94_build_message");
+        a.app.notice(
+            "There is no room left on this device.".into(),
+            true,
+            Some(super::flow::Do::OpenLibrary),
+        );
+        a.go(Page::Library);
+        a.save("95_library_messages");
     }
 }
 

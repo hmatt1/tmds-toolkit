@@ -221,6 +221,13 @@ fn building_leads_back_to_build() {
     a.frames(4);
     assert_eq!(a.page(), Page::Build);
     a.says("My track");
+    // From there it is one click into the real game, and back.
+    a.press("Into the real game");
+    a.frames(3);
+    assert_eq!((a.page(), a.app.place_now()), (Page::IntoGame, Page::Build));
+    a.goes_back("Build");
+    a.frames(3);
+    assert_eq!(a.page(), Page::Build);
     // It is new in the library as soon as it is stored there, a second after the last change.
     a.visit("Home");
     let patience = crate::test_ui::Patience::new();
@@ -229,6 +236,13 @@ fn building_leads_back_to_build() {
         patience.check("the track");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    // It is what one goes on with, and not with the track that was open before.
+    a.press("Go on building");
+    a.frames(10);
+    a.says("Fits here");
+    a.press("< Home");
+    a.frames(4);
+    a.says("Go on building");
     // From an open track the way out leads to that.
     a.visit("Tracks");
     a.frames(2);

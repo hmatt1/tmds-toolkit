@@ -4,8 +4,8 @@
 use eframe::egui;
 use tmds_session::DriveBringBack;
 
-use super::flow::{Do, FIRST_VIEW, Page};
-use super::{TmdsApp, view_named};
+use super::TmdsApp;
+use super::flow::Do;
 use crate::library::ghost;
 use crate::library::pages::{Act, Thing};
 
@@ -125,35 +125,34 @@ impl TmdsApp {
         false
     }
 
-    /// Undone drives, wherever the Tracks view does not speak of them itself: without a race, in other views, and without a game. The window or
+    /// Whether there are undone drives of which the Tracks view does not speak itself: without a race, in other views, and without a game. The window or
     /// page asks about them before it is left.
-    pub(super) fn undone_bar(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn has_undone_line(&self) -> bool {
         let studio = self.host.studio();
-        let (undone, count, has_race) = {
+        let s = studio.read();
+        let is_said_there = self.is_at_tracks() && s.race.is_some();
+        !is_said_there && ghost::undone(&s).is_some()
+    }
+
+    pub(super) fn undone_line(&mut self, ui: &mut egui::Ui) {
+        let studio = self.host.studio();
+        let (undone, count) = {
             let s = studio.read();
-            (ghost::undone(&s), s.undone.len(), s.race.is_some())
+            (ghost::undone(&s), s.undone.len())
         };
         let Some((text, [back, go, hover])) = undone else {
             return;
         };
-        let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
-        let tracks = view_named(&titles, FIRST_VIEW);
-        let in_tracks = tracks.is_some() && self.mode == tracks && self.desk.page == Page::Views;
-        if in_tracks && has_race {
-            return;
-        }
-        egui::Panel::top("undone").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(text);
-                if self.desk.game.is_none() {
-                    ui.label(format!("{back}: add your game first."));
-                } else if ui.button(back).clicked() {
-                    (0..count).for_each(|_| studio.send(DriveBringBack {}));
-                }
-                if ui.button(go).on_hover_text(hover).clicked() {
-                    studio.let_undone_go();
-                }
-            });
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(text);
+            if self.desk.game.is_none() {
+                ui.label(format!("{back}: add your game first."));
+            } else if ui.button(back).clicked() {
+                (0..count).for_each(|_| studio.send(DriveBringBack {}));
+            }
+            if ui.button(go).on_hover_text(hover).clicked() {
+                studio.let_undone_go();
+            }
         });
     }
 

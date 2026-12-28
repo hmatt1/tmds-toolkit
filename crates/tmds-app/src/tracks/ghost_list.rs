@@ -1453,7 +1453,7 @@ impl TracksView {
             }
         });
         self.list.saver.poll();
-        self.list.saver.show_message(ui);
+        self.list.saver.tell(ui.ctx());
     }
 
     /// The file that was asked for may be there, and what it would change depends on how things are now.

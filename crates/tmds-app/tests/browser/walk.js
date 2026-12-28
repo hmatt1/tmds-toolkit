@@ -631,7 +631,8 @@ const walks = {
     await click('Close');
     await until('Closed. It was not stored.');
     await safe(true, 'it was closed');
-    await click('Undo');
+    // Its message is the newest, on top of that about the game.
+    await click('Undo', 0);
     await safe(false, 'it is back');
     step('and so do Close and Undo');
     await game();

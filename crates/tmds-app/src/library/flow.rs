@@ -397,7 +397,30 @@ impl Do {
     }
 }
 
-/// A message above everything else, until it is dismissed.
+/// What there is to say on a page.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+struct Says {
+    notices: bool,
+    only_here: bool,
+    undone: bool,
+    status: bool,
+}
+
+/// So many messages are on the screen at once. On a phone it is one.
+const MOST_MESSAGES: usize = 4;
+
+/// How the messages are below each other.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stack {
+    /// While somebody drives. `true`: only what waits for an answer.
+    Race(bool),
+    /// From an upper edge: those that stay first, and a new one at the end.
+    Down,
+    /// Up from a lower edge: those that stay last, and a new one at the top.
+    Up,
+}
+
+/// A message above everything else, until it is dismissed, or for some seconds if it only confirms something.
 pub struct Notice {
     /// No other one has it. Whoever holds a key down on a button must not press one of the message that takes its place.
     id: u64,
@@ -411,6 +434,10 @@ pub struct Notice {
     ghosts: Option<(bool, Vec<u32>)>,
     /// It has been on the screen. On a phone they come one after the other.
     seen: std::cell::Cell<bool>,
+    /// It only confirms something, and goes by itself when somebody has had the time to read it ([`TmdsApp::only_confirms`]).
+    goes: bool,
+    /// For so many seconds it has been on the screen.
+    shown: std::cell::Cell<f32>,
 }
 
 impl Notice {
@@ -424,7 +451,20 @@ impl Notice {
             saves: None,
             ghosts: None,
             seen: Default::default(),
+            goes: false,
+            shown: Default::default(),
         }
+    }
+
+    /// Whether it goes by itself. Whatever has not worked never does, nor does a message with a button that is nowhere else, such as *Undo*.
+    fn goes_by_itself(&self) -> bool {
+        let is_elsewhere = |d: &Do| matches!(d, Do::OpenLibrary | Do::OpenBin | Do::Watch(_));
+        self.goes && !self.warn && self.what.iter().all(is_elsewhere)
+    }
+
+    /// How many seconds somebody has for reading it.
+    fn time(&self) -> f32 {
+        (3.0 + self.text.chars().count() as f32 * 0.07).max(6.0)
     }
 
     /// It has something that is open nowhere else, so it stays until it is answered.
@@ -601,6 +641,8 @@ pub struct Desk {
     /// Requests before this one were made before everything was forgotten.
     asked_from: u64,
     pub notices: Vec<Notice>,
+    /// So much room messages have below the page.
+    room_below: f32,
     /// Saves that are not to be kept, by their hash: somebody has said so in this visit.
     refused: HashSet<String>,
     /// What is on its way into the library, by its hash.
@@ -683,6 +725,7 @@ impl Desk {
             by_hand_from: 0,
             asked_from: 0,
             notices: Vec::new(),
+            room_below: 0.0,
             refused: HashSet::new(),
             keeping: HashMap::new(),
             added: None,
@@ -893,8 +936,10 @@ impl TmdsApp {
             self.keep(&Thing::Game);
         } else if was_open && (is_kept || !can) {
             self.tell("You already have this file.".into(), None);
+            self.only_confirms();
         } else if is_kept {
             self.tell(HERE.game_kept().into(), None);
+            self.only_confirms();
         } else {
             let what = can.then(|| Do::Keep(vec![Thing::Game]));
             self.tell(HERE.game_open(), what);
@@ -1039,10 +1084,14 @@ impl TmdsApp {
             let name = item.map(|i| i.name.clone()).unwrap_or_default();
             say("stored a block out of a track");
             let text = format!("The block \"{name}\" is in your library now.");
-            return self.name_it(text, false, vec![Do::OpenLibrary]);
+            self.name_it(text, false, vec![Do::OpenLibrary]);
+            return self.only_confirms();
         }
         match new.kind {
-            GAME => self.tell(HERE.game_kept().into(), None),
+            GAME => {
+                self.tell(HERE.game_kept().into(), None);
+                self.only_confirms();
+            }
             PACK => self.tell_of_pack(&new.file),
             SAVE => {
                 let save = self.desk.saves.iter().find(|s| s.sha1 == new.file);
@@ -1053,6 +1102,7 @@ impl TmdsApp {
             _ => {
                 let text = "This file is stored. You find it again on the page Library.";
                 self.tell(text.into(), None);
+                self.only_confirms();
             }
         }
     }
@@ -1302,6 +1352,7 @@ impl TmdsApp {
                     Do::Watch(there)
                 };
                 self.tell("You already have this file.".into(), Some(what));
+                self.only_confirms();
                 continue;
             }
             self.host.shell().session().came_back(&file.bytes);
@@ -1723,6 +1774,7 @@ impl TmdsApp {
         let is_fine = im.stopped.is_none() && left_out == 0;
         let what = Some(Do::OpenLibrary);
         self.notice(text, !is_fine, what);
+        self.only_confirms();
         self.ask_whose(im);
     }
 
@@ -1961,6 +2013,7 @@ impl TmdsApp {
             self.show_save(id);
             if by_hand && is_kept {
                 self.tell("You already have this file.".into(), None);
+                self.only_confirms();
             } else if by_hand {
                 self.keep_or_say(id);
             }
@@ -2115,7 +2168,8 @@ impl TmdsApp {
             if is_binned {
                 text.push_str(" The newer version is in the recycle bin.");
             }
-            return self.tell(text, None);
+            self.tell(text, None);
+            return self.only_confirms();
         }
         self.show_save(id);
         let undo = Do::Undo(Back::Version(id, Box::new(old)));
@@ -2298,6 +2352,13 @@ impl TmdsApp {
         self.desk.notices.push(Notice::new(text, warn, what));
     }
 
+    /// The last message only confirms that something was done, as somebody wanted it: it goes by itself. Never one about work that is stored nowhere.
+    pub(super) fn only_confirms(&mut self) {
+        if let Some(n) = self.desk.notices.last_mut() {
+            n.goes = true;
+        }
+    }
+
     /// About one save, or one more: several that are dropped together get one message.
     fn tell_of_save(&mut self, how: Saves, id: u32) {
         let mut ids = Vec::new();
@@ -2346,8 +2407,11 @@ impl TmdsApp {
     }
 
     /// Each message until it is dismissed, or until what it offers has been chosen.
-    /// `only_questions`: the others wait.
-    fn notice_bar(&mut self, ui: &mut egui::Ui, only_questions: bool) {
+    /// `held`: somebody is about to press something there, so nothing goes by itself. Where the first one begins that stays.
+    fn notice_bar(&mut self, ui: &mut egui::Ui, stack: Stack, held: bool) -> Option<f32> {
+        let only_questions = stack == Stack::Race(true);
+        let time = ui.input(|i| i.unstable_dt).min(0.5);
+        let (mut held, mut stays_from) = (held, None);
         let changing = self.desk.library.is_changing();
         let mut chosen = None;
         let all = self.desk.notices.iter().enumerate();
@@ -2362,9 +2426,34 @@ impl TmdsApp {
             let first = waits.or_else(warns).or(count.checked_sub(1));
             all = first.map(|k| all.swap_remove(k)).into_iter().collect();
         }
+        // They lie over the page, so there are never many: those that somebody has to see come first, then the newest.
+        if !matches!(stack, Stack::Race(_)) && all.len() > MOST_MESSAGES {
+            all.sort_by_key(|(i, n)| std::cmp::Reverse((n.is_waited_for(), n.warn, *i)));
+            all.truncate(MOST_MESSAGES);
+            all.sort_by_key(|(i, _)| *i);
+        }
+        let wait = if is_phone { 0 } else { count - all.len() };
+        let more = |ui: &mut egui::Ui, here: Stack| {
+            if wait > 0 && stack == here {
+                ui.weak(format!("and {wait} more"));
+            }
+        };
+        more(ui, Stack::Up);
+        match stack {
+            Stack::Race(_) => {}
+            Stack::Down => all.sort_by_key(|(_, n)| n.goes_by_itself()),
+            Stack::Up => {
+                all.reverse();
+                all.sort_by_key(|(_, n)| !n.goes_by_itself());
+            }
+        }
+        let there: Vec<u64> = all.iter().map(|(_, n)| n.id).collect();
         for (i, n) in all {
             phone::says(ui.ctx());
             n.seen.set(true);
+            if !n.goes_by_itself() {
+                stays_from.get_or_insert(ui.cursor().top());
+            }
             ui.push_id(n.id, |ui| {
                 let says = |ui: &mut egui::Ui| {
                     if n.warn {
@@ -2391,10 +2480,9 @@ impl TmdsApp {
                     for (k, what) in n.what.iter().enumerate() {
                         let button =
                             egui::Button::new(what.label(&self.desk.saves, n.what.len() > 2));
-                        if ui
-                            .add_enabled(!(changing && what.changes()), button)
-                            .clicked()
-                        {
+                        let r = ui.add_enabled(!(changing && what.changes()), button);
+                        held |= r.has_focus();
+                        if r.clicked() {
                             chosen = Some((i, Some(k)));
                         }
                     }
@@ -2408,7 +2496,11 @@ impl TmdsApp {
                 });
             });
         }
-        let Some((i, k)) = chosen else { return };
+        more(ui, Stack::Down);
+        let Some((i, k)) = chosen else {
+            self.confirmations_go(ui.ctx(), &there, time, held);
+            return stays_from;
+        };
         let mut n = self.desk.notices.remove(i);
         let what = k.map(|k| n.what.swap_remove(k));
         match what {
@@ -2479,6 +2571,27 @@ impl TmdsApp {
             }
             Some(Do::DeleteTrack(number)) => self.delete_track(number),
             None => {}
+        }
+        stays_from
+    }
+
+    /// Those that only confirm something go when they were there for long enough. `there`: they are on the screen, for `time` more seconds now.
+    fn confirmations_go(&mut self, ctx: &egui::Context, there: &[u64], time: f32, held: bool) {
+        let mut left = f32::INFINITY;
+        self.desk.notices.retain(|n| {
+            if !n.goes_by_itself() || !there.contains(&n.id) {
+                return true;
+            }
+            if !held {
+                n.shown.set(n.shown.get() + time);
+            }
+            let more = n.time() - n.shown.get();
+            left = left.min(more.max(0.0));
+            more > 0.0
+        });
+        if left.is_finite() {
+            // Not in one long step: nobody knows whether the window was seen all the while.
+            ctx.request_repaint_after(std::time::Duration::from_secs_f32(left.clamp(0.02, 0.25)));
         }
     }
 
@@ -3375,25 +3488,27 @@ impl TmdsApp {
         if self.desk.page == Page::Single {
             egui::Panel::top("single").show(ui, |ui| self.single_bar(ui));
         }
+        let picture = crate::tracks::picture_place(ui.ctx());
+        let picture = picture.filter(|_| self.is_at_tracks() && !self.is_at_the_race());
+        // A film's line begins with a click and is there for minutes, so it has a place of its own.
+        let is_over = picture.is_some() && !self.films.has_a_line();
+        let has_status = self.has_a_status(ui.ctx());
+        if has_status && !is_over {
+            egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        }
         if self.is_at_the_race() {
             return self.over_the_race(ui);
         }
         let (first, view_first) = self.not_stored_comes_first(ui.ctx());
-        if !self.desk.notices.is_empty() && !first {
-            let picture = crate::tracks::picture_place(ui.ctx());
-            match picture.filter(|_| self.is_at_tracks()) {
-                Some(room) => self.over_the_picture(ui.ctx(), room),
-                None => {
-                    egui::Panel::top("notices").show(ui, |ui| self.notice_bar(ui, false));
-                }
-            }
-        }
-        if self.has_only_here() && !view_first && !phone::has_said(ui.ctx()) {
-            egui::Panel::top("only_here").show(ui, |ui| self.only_here_bar(ui, true));
-            phone::says(ui.ctx());
-        }
-        if !phone::has_said(ui.ctx()) {
-            self.undone_bar(ui);
+        let says = Says {
+            notices: !self.desk.notices.is_empty() && !first,
+            only_here: self.has_only_here() && !view_first,
+            undone: self.has_undone_line(),
+            status: has_status && is_over,
+        };
+        match picture {
+            Some(room) => self.over_the_picture(ui.ctx(), room, says),
+            None => self.over_the_page(ui, says),
         }
     }
 
@@ -3453,20 +3568,22 @@ impl TmdsApp {
             ui.with_layout(layout, |ui| {
                 // The names of tracks need all of the width.
                 ui.spacing_mut().button_padding.x = 6.0;
-                self.news(ui);
                 if self.desk.page != Page::Views {
                     // One that lies behind a place, as the recycle bin.
                     if self.leads_back().is_some_and(|to| to != Page::Home) {
                         self.back_beside(ui);
                         ui.separator();
                     }
-                    return self.places_beside(ui);
+                    self.places_beside(ui);
+                } else {
+                    self.back_beside(ui);
+                    if let Some(view) = self.mode.and_then(|i| self.source_views.get_mut(i)) {
+                        ui.separator();
+                        view.beside(ui);
+                    }
                 }
-                self.back_beside(ui);
-                if let Some(view) = self.mode.and_then(|i| self.source_views.get_mut(i)) {
-                    ui.separator();
-                    view.beside(ui);
-                }
+                // At the end: it comes by itself.
+                self.news(ui);
             })
         });
     }
@@ -3514,10 +3631,10 @@ impl TmdsApp {
                         ui.spacing_mut().interact_size.y = crate::touch::SMALL;
                     }
                     if any {
-                        self.notice_bar(ui, !stands);
+                        self.notice_bar(ui, Stack::Race(!stands), !stands);
                     }
                     if only_here && !phone::has_said(ui.ctx()) {
-                        self.only_here_bar(ui, stands);
+                        self.only_here_bar(ui, stands, false);
                     }
                     // It has come up under the fingers of whoever still drives.
                     if crate::touch::waits_for_fingers(ui.ctx(), "over_the_race") {
@@ -3527,20 +3644,92 @@ impl TmdsApp {
             });
     }
 
-    /// Many messages come a moment after what they are about: nothing that somebody is about to press moves for them.
-    fn over_the_picture(&mut self, ctx: &egui::Context, room: egui::Rect) {
-        egui::Area::new(egui::Id::unique("over_the_picture"))
+    /// **Nothing that comes or goes by itself moves what somebody is about to press.** So messages lie over the picture of a track.
+    fn over_the_picture(&mut self, ctx: &egui::Context, room: egui::Rect, says: Says) {
+        self.desk.room_below = 0.0;
+        if says == Says::default() {
+            return;
+        }
+        let id = egui::Id::unique("over_the_picture");
+        egui::Area::new(id)
             .order(egui::Order::Foreground)
             .fixed_pos(room.left_top() + egui::vec2(8.0, 8.0))
             .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_max_width((room.width() - 40.0).clamp(120.0, 640.0));
-                    self.notice_bar(ui, false);
-                    if crate::touch::waits_for_fingers(ui.ctx(), "over_the_picture") {
-                        crate::widgets::cover(ui);
-                    }
-                });
+                self.all_messages(ui, id, room.width(), Stack::Down, says);
             });
+    }
+
+    /// On all other pages they lie over the lower edge. Those that stay have room of their own there, below the page: its last lines can be reached all the
+    /// same, and nothing above them moves.
+    fn over_the_page(&mut self, ui: &mut egui::Ui, says: Says) {
+        if says == Says::default() {
+            self.desk.room_below = 0.0;
+            return;
+        }
+        let room = ui.available_rect_before_wrap();
+        if self.desk.room_below > 0.0 {
+            egui::Panel::bottom("room_for_messages")
+                .frame(egui::Frame::NONE)
+                .show_separator_line(false)
+                .resizable(false)
+                .exact_size(self.desk.room_below.min(room.height() * 0.5))
+                .show(ui, |_| {});
+        }
+        let id = egui::Id::unique("over_the_page");
+        let stays = egui::Area::new(id)
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::LEFT_BOTTOM)
+            .fixed_pos(room.left_bottom() + egui::vec2(8.0, -8.0))
+            .show(ui.ctx(), |ui| {
+                self.all_messages(ui, id, room.width(), Stack::Up, says)
+            });
+        let high = stays.inner.map_or(0.0, |h| (h + 16.0).ceil());
+        if (high - self.desk.room_below).abs() > 0.5 {
+            self.desk.room_below = high;
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// How high those are that stay.
+    fn all_messages(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: egui::Id,
+        wide: f32,
+        stack: Stack,
+        says: Says,
+    ) -> Option<f32> {
+        let ctx = ui.ctx().clone();
+        let there = ctx.memory(|m| m.area_rect(id));
+        let pointer = ctx.input(|i| i.pointer.hover_pos());
+        let held = pointer.is_some_and(|p| there.is_some_and(|r| r.contains(p)));
+        let frame = egui::Frame::popup(ui.style());
+        let below = frame.total_margin().bottom;
+        let shown = frame.show(ui, |ui| {
+            ui.set_max_width((wide - 40.0).clamp(120.0, 640.0));
+            let mut stays_from = None;
+            if says.notices {
+                stays_from = self.notice_bar(ui, stack, held);
+            }
+            let from = ui.cursor().top();
+            if says.only_here && !phone::has_said(&ctx) {
+                stays_from.get_or_insert(from);
+                self.only_here_bar(ui, true, stack == Stack::Down);
+                phone::says(&ctx);
+            }
+            if says.undone && !phone::has_said(&ctx) {
+                stays_from.get_or_insert(from);
+                self.undone_line(ui);
+            }
+            if says.status {
+                self.status_bar(ui);
+            }
+            if crate::touch::waits_for_fingers(&ctx, "messages") {
+                crate::widgets::cover(ui);
+            }
+            stays_from.map(|from| ui.min_rect().bottom() - from)
+        });
+        shown.inner.map(|high| high + below)
     }
 
     pub(super) fn add_button(&mut self, ui: &mut egui::Ui) {

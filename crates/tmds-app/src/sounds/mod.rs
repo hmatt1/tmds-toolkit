@@ -455,7 +455,7 @@ impl SoundsView {
                 "In the file it plays once, goes back as in the game, and fades out over {FADE_S:.0} seconds."
             ));
         }
-        self.saver.show_message(ui);
+        self.saver.tell(ui.ctx());
         self.show_error(ui);
     }
 

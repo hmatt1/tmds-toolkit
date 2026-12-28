@@ -399,6 +399,7 @@ impl TracksView {
     /// Opens a track that somebody has built, by its layout: the first one in the open saves that is it, else the one that is built here. A race and a platform
     /// track are two. Whether there is one.
     pub(super) fn open_layout(&mut self, track: TrackSource) -> bool {
+        self.builder.just_built = None;
         // One of the game's with somebody's own block on it, which is open.
         let open = self.opened.as_ref();
         if open.is_some_and(|o| o.track.placement.has_own_ground() && o.track.source == track) {

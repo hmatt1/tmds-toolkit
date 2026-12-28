@@ -238,6 +238,8 @@ pub trait SourceView {
     fn goes_on(&mut self, _ctx: &egui::Context) -> Option<GoesOn> {
         None
     }
+    /// Somebody has clicked on that.
+    fn goes_on_now(&mut self) {}
     /// These saves are open now. `arrived`: one that is to be shown. Whether this view shows the tracks in them.
     fn set_saves(&mut self, _saves: &[OpenSave], _arrived: Option<u32>) -> bool {
         false

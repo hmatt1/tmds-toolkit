@@ -17,7 +17,7 @@ Home
 '- Settings ......... what holds everywhere
 ```
 
-- **Home.** At the top *Go on*: the track, or the page of the game, where somebody was the last time. Below it large tiles: *Drive*, *Watch ghosts*, *Build*; smaller ones for the rest. Then what is new in the library, a click from being seen. Whoever comes from an older version has one line there in one visit, *What is new in 1.0.0*, which leads to the list of changes.
+- **Home.** At the top *Go on*: the track, or the page of the game, where somebody was the last time; the track that was built, if that was last. Below it large tiles: *Drive*, *Watch ghosts*, *Build*; smaller ones for the rest. Then what is new in the library, a click from being seen. Whoever comes from an older version has one line there in one visit, *What is new in 1.0.0*, which leads to the list of changes.
 - **Tracks.** One list with a search, a picture of each track from above, the medal somebody has there and their best time. Filters: *All, Races, Platform, Puzzles, Yours*, and the environment.
 - **Replays.** Every ghost that is stored, the newest first, with a picture of the track from above, its name and the time: *Watch* (there *Save as video* is beside *Drive*), *Save as a file*. Trainings are below them, and have a filter. The game's medal ghosts are a filter of the same page, and a button below the list leads there.
 - **Build.** Tracks and own blocks side by side, on a phone below each other. Each half has one way to begin something new.
@@ -52,7 +52,8 @@ Home
 5. What a finger needs to know is on the button and not under the pointer.
 6. Something is set where it is seen, if it is about one picture (camera, time of day, markers), and in *Settings*, if it holds everywhere. What whoever drives needs at once (keys, sound, whom one races) is in the cards over the race as well: it is the same switch, and not another one.
 
-7. **A message moves nothing on an open track, in the builder and in the block editor:** it lies over the picture, since many come a moment after what they are about. On the other pages it is above the page.
+7. **A message moves nothing,** since many come a moment after what they are about. On an open track, in the builder and in the block editor it lies over the picture; on every other page over the lower edge, and one that stays has room of its own below the page, so that the last line can be reached. No more than four are there at once, on a phone one.
+8. **What only confirms something goes by itself,** after 6 seconds or more, by its length; not while the pointer is on it. What has an *Undo* or another button that is nowhere else stays until *OK*, and so does every mistake and everything about work that is not stored. The line about drives that are not stored can be made small over a picture, and never goes.
 
 ## 5. Words
 
@@ -114,7 +115,7 @@ Checked against each row of [finding-things.md](finding-things.md) 1. **Open tra
 | opening a `.ghostpack`; packs that are stored | **Replays**, *Add a ghost*, which takes both; **Programs and AI**, *Add a training*; or drop it; **Library** as a kind of its own |
 | how to train one (`docs/training.md`: a program for Python) | **Programs and AI**, a link beside that to the guide for scripts |
 | the page of a track of Nations Forever | a page of its own like that of any file that is opened; its track is then among *Your tracks* |
-| ***Into the real game*** from a track, and from a block | where *Share it* is: in the builder under *More*; the page of a block |
+| ***Into the real game*** from a track, and from a block | where *Share it* is: in the builder under *More*; **Build**, beside each track; the page of a block |
 
 ## 7. How it was built
 
@@ -123,10 +124,8 @@ In one go, since the bar needs all of its places at once: the open track is the 
 ## 8. Later
 
 - **A filter by track** in *Replays*.
-- ***Into the real game* on *Build*,** beside *Open*: today it is a click further, in the builder.
 - **The list beside an open track** repeats *Tracks*, with *Build a track*, *Your tracks* and *Names in*. With *Tracks* it could be shorter, or closed at first.
 - **What is new** on Home without what somebody has seen already.
-- **After leaving the builder** *Go on* leads to the track that was open before, not to the one that was built.
 - **Pictures of tracks out of saves and of puzzles without a start:** the latter have none, as there is nothing to drive on.
 - **Words** of section 5 in the builder: *Race it* could be *Drive on it*.
 - **The pictures in the README and the guide** show the old bar.

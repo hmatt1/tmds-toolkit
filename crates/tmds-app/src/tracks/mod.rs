@@ -533,6 +533,7 @@ impl TracksView {
 
     /// Opens a track at its own time of day.
     fn open(&mut self, source: TrackSource) {
+        self.builder.just_built = None;
         self.selected = Some(source);
         self.place(source, None);
     }
@@ -806,7 +807,7 @@ impl TracksView {
                 .id_salt("tracks_own_list")
                 .auto_shrink([false, false]);
             let clicked = area.show(ui, |ui| {
-                self.built_list(ui);
+                self.built_list(ui, false);
                 ui.separator();
                 ui.add_space(6.0);
                 ui.strong("Built in the game");
@@ -2091,6 +2092,10 @@ impl SourceView for TracksView {
 
     fn goes_on(&mut self, ctx: &egui::Context) -> Option<GoesOn> {
         self.goes_on_with(ctx)
+    }
+
+    fn goes_on_now(&mut self) {
+        self.build_on_the_last();
     }
 
     fn set_saves(&mut self, saves: &[OpenSave], arrived: Option<u32>) -> bool {
