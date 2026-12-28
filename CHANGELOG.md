@@ -1,5 +1,14 @@
 # What is new
 
+## 1.0.1
+
+Small improvements.
+
+- **Trainings load much faster in the browser:** 1,000 tries in about 2 seconds instead of 7 on a quick computer. If a browser doesn't allow that, it works as before.
+- **Messages keep still:** none of them moves what you are about to press any more. What only confirms something goes away by itself; mistakes and unstored work stay until you have seen them.
+- **A video that gets stuck is made again by itself,** once. Before, you had to start it again.
+- *Into the real game* is on the page *Build* as well, and *Go on* leads to the track that you have just built.
+
 ## 1.0.0
 
 The first version with a number. With your own copy of **TrackMania DS (USA)** you can, in the browser or on Windows:
