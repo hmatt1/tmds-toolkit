@@ -43,6 +43,7 @@
 mod batch;
 mod buttons;
 mod car;
+mod carry;
 mod drive;
 pub mod driver;
 mod from_here;

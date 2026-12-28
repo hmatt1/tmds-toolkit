@@ -227,7 +227,8 @@ def version(build, number, off=False, begins=""):
                 for old, new in names.items():
                     data = data.replace(old.encode(), new.encode())
             elif name.endswith(".js"):
-                data = f"window.PROGRAM = {number};\n{begins}\n".encode() + data
+                # Workers have the same program, and no `window`.
+                data = f"globalThis.PROGRAM = {number};\n{begins}\n".encode() + data
             with open(os.path.join(dist, names.get(name, name)), "wb") as f:
                 f.write(data)
         worker.give(dist, off)
@@ -301,6 +302,17 @@ class Checks:
 COPY = "tmds-toolkit.site./tmds-toolkit/old/.1"
 # What a page is: which version, whether page and program fit, which worker answers.
 STATE = "return [window.PAGE, window.PROGRAM ?? null, meta() === await worker_version()]"
+# As `src/host/team.rs` begins its workers, for the tries of a training: which program they have.
+TEAM = """await until(() => window.tmdsProgram);
+const code = 'onmessage = async ({ data }) => { const app = await import(data); postMessage([globalThis.PROGRAM, typeof app.tries_drive]); }';
+const mate = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })), { type: 'module' });
+let got = null;
+mate.onmessage = (e) => { got = e.data; };
+mate.onerror = () => { got = 'failed'; };
+mate.postMessage(window.tmdsProgram);
+await until(() => got !== null);
+mate.terminate();
+return got;"""
 KEPT = f"await until(async () => navigator.serviceWorker.controller && (await registration())?.active?.state === 'activated', {LATE}); await wait(300);"
 # In Firefox the app cannot begin, so the page does not register its worker.
 REGISTER = "await navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });"
@@ -384,6 +396,8 @@ def no_network(b, c, number, drives=False):
     b.open()
     ready(b)
     c.same("without a network the page and its program are there", site.do(STATE), [number, number if b.shows else None, True])
+    if b.shows:
+        c.same("workers for a training's tries begin there", site.do(TEAM), [number, "function"])
     if drives and b.shows and site.rom:
         site.do("await click('Go on with'); await until('Restart'); await click('Drive'); key('keydown', 'ArrowUp'); await until(() => !texts().includes('How to drive') && texts().includes('Restart')); await wait(4500); await end_drive(); await click('Keep it'); await until('is stored on this device.')")
         c.is_so("somebody drives, and keeps it", True)
@@ -427,6 +441,8 @@ def new_version(b, c, two):
     ready(b, "b")
     c.same("another tab has the new one", site.do(STATE, "b"), [2, 2 if b.shows else None, True])
     c.same("while this one goes on", site.do("return window.PAGE"), 1)
+    if b.shows:
+        c.same("its workers have its own program, and not the new one", site.do(TEAM), [1, "function"])
     site.do("setTimeout(() => window.close(), 100)", "b")
     if b.shows:
         site.goes("click('Reload')")

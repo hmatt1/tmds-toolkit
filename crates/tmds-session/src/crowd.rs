@@ -5,6 +5,7 @@
 //! likes, and what stays of it is its [`Way`]. **Nothing is left out silently:** [`Crowd::count`] always says how many of how many are there, and why.
 
 mod commands;
+mod elsewhere;
 mod look;
 mod way;
 
@@ -18,6 +19,7 @@ use tmds_sim::pack::{Pack, Row};
 use tmds_sim::{Drive, SIM_VERSION, World};
 
 pub use commands::{TryIs, read_pack};
+pub use elsewhere::Elsewhere;
 pub use look::{CROWD_BY, CrowdBy, CrowdLook, CrowdTaste};
 pub use way::{CarPlace, Way};
 

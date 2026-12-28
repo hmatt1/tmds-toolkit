@@ -22,6 +22,8 @@ mod goes_tracks;
 mod leave;
 mod pace;
 pub mod pads;
+#[cfg(target_arch = "wasm32")]
+pub mod team;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod videos;
 
@@ -67,6 +69,9 @@ pub struct Host {
     /// They drive the tries of crowds. `None`: this thread does, or there have been none.
     #[cfg(not(target_arch = "wasm32"))]
     crew: Option<crew::Crew>,
+    /// The same in a browser. Without them this thread does it.
+    #[cfg(target_arch = "wasm32")]
+    team: team::Team,
     /// The last turn's time.
     last: Option<Instant>,
     pace: pace::Pace,
@@ -177,6 +182,8 @@ impl Host {
             runner,
             #[cfg(not(target_arch = "wasm32"))]
             crew: None,
+            #[cfg(target_arch = "wasm32")]
+            team: team::Team::default(),
             last: None,
             pace: pace::Pace::default(),
             hands: Hands::default(),
@@ -370,7 +377,6 @@ impl Host {
     }
 
     /// Runs the jobs, or takes back what the thread has done.
-    #[cfg_attr(target_arch = "wasm32", expect(unused_variables))]
     fn work(&mut self, ctx: &egui::Context) {
         let start = Instant::now();
         let more = || start.elapsed() < JOBS_BUDGET;
@@ -384,6 +390,11 @@ impl Host {
                     !s.stage.transport.playing && !s.drive.is_on()
                 };
                 let most = if is_quiet { TRIES_BUDGET } else { JOBS_BUDGET };
+                #[cfg(target_arch = "wasm32")]
+                let most = match self.team.turn(&mut self.shell.session(), ctx) {
+                    true => Duration::ZERO,
+                    false => most,
+                };
                 go_on(&self.shell, more, || start.elapsed() < most);
             }
             #[cfg(not(target_arch = "wasm32"))]

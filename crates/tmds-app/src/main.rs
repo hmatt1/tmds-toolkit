@@ -225,6 +225,18 @@ mod web {
         pub fn graphics_lost(message: &str);
     }
 
+    /// In a worker, which has this same program (`host/team.rs`): the tries of this training are to be driven, in this world. Whether they can be.
+    #[wasm_bindgen]
+    pub fn tries_open(pack: &[u8], world: &[u8]) -> bool {
+        crate::host::team::open(pack, world)
+    }
+
+    /// In a worker: drives these.
+    #[wasm_bindgen]
+    pub fn tries_drive(tries: &[u32]) -> Vec<u8> {
+        crate::host::team::drive(tries)
+    }
+
     /// Start the app on `<canvas id=canvas_id>`. Rejects if eframe/wgpu cannot start; the page
     /// then shows its HTML fallback screen.
     #[wasm_bindgen]

@@ -1,6 +1,8 @@
 //! What is the same for every car on a track (`docs/formats/collision.md` 2, 9): the pieces, every collision mesh already moved to
 //! its place, the grid, the checkpoint planes and the places a car is put back to. Nothing here changes after loading.
 
+mod carry;
+
 use std::collections::HashMap;
 
 use tmds_core::ghosts::TrackLayout;

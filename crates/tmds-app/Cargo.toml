@@ -137,6 +137,7 @@ web-sys = { version = "0.3.103", features = [
     "IdbTransactionMode",
     "Location",
     "MediaQueryList",
+    "MessageEvent",
     "Navigator",
     "PointerEvent",
     "PopStateEvent",
@@ -148,4 +149,7 @@ web-sys = { version = "0.3.103", features = [
     "TouchList",
     "Url",
     "Window",
+    "Worker",
+    "WorkerOptions",
+    "WorkerType",
 ] }

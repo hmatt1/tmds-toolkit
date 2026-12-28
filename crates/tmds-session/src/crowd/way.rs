@@ -275,6 +275,76 @@ impl Way {
         })
     }
 
+    /// Itself as bytes, behind what is there. Only [`Way::got`] of the same version reads them.
+    pub(super) fn put(&self, out: &mut Vec<u8>) {
+        let counts = [self.blocks.len(), self.samples.len(), self.line.len()];
+        out.extend(self.last.to_le_bytes());
+        out.extend(counts.iter().flat_map(|n| (*n as u32).to_le_bytes()));
+        for b in &self.blocks {
+            out.extend(b.middle.iter().flat_map(|v| v.to_le_bytes()));
+            out.extend(b.driven.to_le_bytes());
+            out.push(b.shift);
+        }
+        for s in &self.samples {
+            out.extend(s.at.iter().flat_map(|v| v.to_le_bytes()));
+            out.extend(s.turned.iter().flat_map(|v| v.to_le_bytes()));
+            out.extend([s.steering as u8, s.lean as u8, s.springs[0], s.springs[1]]);
+        }
+        out.extend(self.line.iter().flat_map(|v| v.to_le_bytes()));
+    }
+
+    /// Reads one, and goes on behind it. `None`: there is no whole one.
+    pub(super) fn got(bytes: &mut &[u8]) -> Option<Self> {
+        fn next<const N: usize>(bytes: &mut &[u8]) -> Option<[u8; N]> {
+            let (own, rest) = bytes.split_first_chunk()?;
+            *bytes = rest;
+            Some(*own)
+        }
+        let last = u32::from_le_bytes(next(bytes)?);
+        let mut count = || Some(u32::from_le_bytes(next(bytes)?) as usize);
+        let [blocks, samples, line] = [count()?, count()?, count()?];
+        // As [`Way::of`] makes them: whoever looks for a sample relies on it.
+        let is_whole = samples == (last as usize).div_ceil(EVERY) + 1
+            && blocks == samples.div_ceil(BLOCK)
+            && (1..=samples).contains(&line)
+            && bytes.len() >= blocks * 17 + samples * 14 + line * 2;
+        if !is_whole {
+            return None;
+        }
+        let blocks = (0..blocks).map(|_| {
+            let [x, y, z] = [next(bytes)?, next(bytes)?, next(bytes)?];
+            Some(Block {
+                middle: [x, y, z].map(i32::from_le_bytes),
+                driven: f32::from_le_bytes(next(bytes)?),
+                shift: next::<1>(bytes)?[0],
+            })
+        });
+        let blocks: Box<[Block]> = blocks.collect::<Option<_>>()?;
+        let of_samples = (0..samples).map(|_| {
+            let [x, y, z] = [next(bytes)?, next(bytes)?, next(bytes)?];
+            let [a, b] = [next(bytes)?, next(bytes)?];
+            let [steering, lean, front, rear] = next(bytes)?;
+            Some(Sample {
+                at: [x, y, z].map(i16::from_le_bytes),
+                turned: [a, b].map(u16::from_le_bytes),
+                steering: steering as i8,
+                lean: lean as i8,
+                springs: [front, rear],
+            })
+        });
+        let of_samples: Box<[Sample]> = of_samples.collect::<Option<_>>()?;
+        let of_line = (0..line).map(|_| Some(u16::from_le_bytes(next(bytes)?)));
+        let of_line: Box<[u16]> = of_line.collect::<Option<_>>()?;
+        let is_good = blocks.iter().all(|b| b.shift < 32)
+            && of_line.iter().all(|i| usize::from(*i) < samples);
+        is_good.then_some(Self {
+            last,
+            blocks,
+            samples: of_samples,
+            line: of_line,
+        })
+    }
+
     /// The step at which it ends.
     pub fn last(&self) -> f64 {
         f64::from(self.last)
