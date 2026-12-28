@@ -55,6 +55,7 @@ impl View for PhysicsSetOverlays {
             (&mut now.collision, self.collision, usual.collision),
             (&mut now.surface, self.surface, usual.surface),
             (&mut now.checkpoints, self.checkpoints, usual.checkpoints),
+            (&mut now.hit_lines, self.hit_lines, usual.hit_lines),
         ] {
             match change {
                 Change::Keep => {}

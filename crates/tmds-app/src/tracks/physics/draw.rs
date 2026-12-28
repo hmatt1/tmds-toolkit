@@ -56,9 +56,12 @@ pub fn force_color(f: Force) -> [u8; 3] {
 
 pub const SPEED_COLOR: [u8; 3] = [255, 255, 255];
 pub const HEADING_COLOR: [u8; 3] = [150, 155, 165];
-const TOUCHES: [u8; 3] = [90, 235, 110];
+pub const TOUCHES: [u8; 3] = [90, 235, 110];
 const FELT: [u8; 3] = [170, 170, 170];
 const STRUCK: [u8; 3] = [255, 60, 60];
+/// The lines out to the corners of the body, and those that only a loop or the roof has.
+pub const BODY_LINE: [u8; 3] = [255, 165, 70];
+pub const SPECIAL_LINE: [u8; 3] = [190, 130, 255];
 const SHAPE: [u8; 3] = [235, 240, 255];
 const COUNTS: [u8; 3] = [255, 170, 40];
 const DONE: [u8; 3] = [120, 125, 135];
@@ -245,6 +248,9 @@ pub fn step(
     if show.contacts && phase.is_none_or(|p| p >= Phase::Contacts) {
         contacts(&mut d, &pen, seen);
     }
+    if show.hit_lines && has_felt(phase) {
+        hit_lines(&mut d.over, &pen, seen, shift);
+    }
     if let Known::Exact(r) = &seen.known {
         if show.grip && phase.is_none_or(|p| p >= Phase::Grip) {
             grip_bar(&mut d.over, &pen, r, at, [fx(body.left), up]);
@@ -393,6 +399,51 @@ fn contacts(d: &mut Drawing, pen: &Pen<'_>, seen: &SeenStep) {
         let color = if is_struck { STRUCK } else { TOUCHES };
         d.behind.fill(t, faded(color, 0.28));
         d.behind.add_triangle(t[0], t[1], t[2], faded(color, 0.9));
+    }
+}
+
+/// Whether the car has felt for the track yet in this part of the step.
+pub fn has_felt(phase: Option<Phase>) -> bool {
+    phase.is_none_or(|p| p >= Phase::Contacts)
+}
+
+/// The lines with which the car feels the track. They are all the hitbox it has. Of a ghost without buttons only those of its wheels: which others the
+/// game sent, and what they met, nobody knows.
+fn hit_lines(o: &mut LineOverlay, pen: &Pen<'_>, seen: &SeenStep, shift: P) {
+    let line = |o: &mut LineOverlay, a: P, b: P, share: f32, color: [u8; 3]| {
+        pen.stroke(o, a, b, share + 2.0 * RIM, faded(RIM_COLOR, 0.8));
+        pen.stroke(o, a, b, share, faded(color, 1.0));
+    };
+    let body_line = |o: &mut LineOverlay, from: P, to: P, hit: Option<P>| {
+        line(o, from, hit.unwrap_or(to), THIN, BODY_LINE);
+        if let Some(hit) = hit {
+            line(o, hit, to, THIN, STRUCK);
+        }
+        let color = if hit.is_some() { STRUCK } else { BODY_LINE };
+        pen.dot(o, to, THICK * 1.3, faded(color, 1.0));
+    };
+    let deep = super::feels::deep(seen);
+    for f in seen.felt() {
+        let from = add3(fx(f.ray.start), shift);
+        let way = fx(f.ray.direction);
+        let along = |by: f32| add3(from, scale3(way, by));
+        let long = f.ray.length as f32 / 4096.0;
+        // What is behind a line's beginning counts, too: then all of it is beyond.
+        let hit = f.hit.map(|h| (h.distance as f32 / 4096.0).clamp(0.0, long));
+        match f.ray.kind {
+            RayKind::Wheel(i) => {
+                // The wheel's lowest point is 1.5 m down the line.
+                let pressed = deep.get(usize::from(i)).copied().flatten();
+                let color = if pressed.is_some() { TOUCHES } else { FELT };
+                line(o, from, along(long), THIN * 0.5, color);
+                if let Some(p) = pressed {
+                    let spring = force_color(Force::Springs);
+                    line(o, along(1.5 - p as f32), along(1.5), THICK, spring);
+                }
+            }
+            RayKind::Corner(_) => body_line(o, from, along(long), hit.map(along)),
+            RayKind::Roof | RayKind::Loop => line(o, from, along(long), THIN, SPECIAL_LINE),
+        }
     }
 }
 

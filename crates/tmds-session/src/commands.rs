@@ -764,6 +764,9 @@ commands! {
         surface: Change<bool>,
         /// The planes of checkpoints and finish lines.
         checkpoints: Change<bool>,
+        /// The lines with which the car feels the track, all the hitbox it has: down through each wheel, and from inside the car out to four corners of
+        /// its body. A body line that meets something is a crash.
+        hit_lines: Change<bool>,
     }
 
     /// Looks at another step, so many on or back, and pauses there. Of a ghost that is `playback.step`. Of the caller's own drive it only looks: the

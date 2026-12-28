@@ -51,6 +51,8 @@ pub struct Overlays {
     pub surface: bool,
     /// The planes of checkpoints and finish lines.
     pub checkpoints: bool,
+    /// The lines with which the car feels the track: all the hitbox it has.
+    pub hit_lines: bool,
 }
 
 impl Default for Overlays {
@@ -63,6 +65,7 @@ impl Default for Overlays {
             collision: false,
             surface: false,
             checkpoints: false,
+            hit_lines: false,
         }
     }
 }

@@ -253,7 +253,7 @@ fn the_surface_is_told_as_it_is() {
 fn a_crash_is_told_as_it_is() {
     let world = made_up::ground();
     let mut s = world.start(Buttons::NONE);
-    let mut crashes = 0;
+    let (mut crashes, mut shares) = (0, 0);
     for i in 0..900 {
         let b = if i < 260 {
             Buttons::ACCELERATE
@@ -274,6 +274,14 @@ fn a_crash_is_told_as_it_is() {
             crashes += 1;
             let text = said(&world, &s, b);
             has(&text, "straight into it at ");
+            // What the rule of 6.5 % took is told as a part of the loss, and never as more than all of it.
+            if let Some((_, rest)) = text.split_once("About ") {
+                let part: f64 = rest.split(' ').next().unwrap().parse().unwrap();
+                let speed = |p| to_kmh(length(r.car_after(p).velocity));
+                let lost = speed(Phase::Air).round() - speed(Phase::Contacts).round();
+                assert!(part >= 5.0 && part <= lost, "{part} of {lost}: {text}");
+                shares += 1;
+            }
             let now = to_kmh(length(r.after.car.velocity));
             let shown = tmds_sim::math::kmh(r.shown_speed);
             if (f64::from(shown) - now).abs() > 5.0 {
@@ -289,7 +297,7 @@ fn a_crash_is_told_as_it_is() {
         }
         step(&world, &mut s, b, &mut ()).expect("drives");
     }
-    assert!(crashes > 3, "{crashes}");
+    assert!(crashes > 3 && shares > 0, "{crashes} {shares}");
 }
 
 fn to_kmh(speed: i32) -> f64 {

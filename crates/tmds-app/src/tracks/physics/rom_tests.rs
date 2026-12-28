@@ -339,6 +339,14 @@ fn a_crash() {
     s.call("physics.set_overlays", json!({ "collision": true }));
     s.turn(-60.0, 25.0, 1.6);
     s.save("3-crash");
+    // What it was felt with, and why.
+    s.call(
+        "physics.set_overlays",
+        json!({ "collision": false, "forces": false, "contacts": false, "speed": false, "grip": false, "hit_lines": true }),
+    );
+    s.v.lab.feels = true;
+    s.w.size = [1360, 1300];
+    s.save("3-crash-hit-lines");
 }
 
 #[test]

@@ -1,5 +1,9 @@
 # What is new
 
+## Not released yet
+
+- **The physics lab shows the car's hitbox:** *Hit lines* draws the lines with which the game feels the road and the walls. *How the car feels the track* explains them, why a wheel can be in the road, and what a crash costs.
+
 ## 1.0.1
 
 Small improvements.

@@ -102,6 +102,7 @@ Each is a switch. They are drawn into the picture, so they are in videos later, 
 | `collision` | off | the shapes that can be hit now, as the game sees them: simpler than the picture |
 | `surface` | off | the same shapes filled, by surface |
 | `checkpoints` | off | checkpoint and finish planes: orange while they count, grey when not. For a ghost without buttons all are orange |
+| `hit_lines` | off | every line that the car felt with in this step ([physics.md](../formats/physics.md) 7.7): to the corners of the body orange, and red from where one met something; down through the wheels green or grey, with how far the spring is pressed; violet those of a loop and of the roof. Of a ghost without buttons only the wheels' are drawn, and the key says so: which others there were depends on the step before |
 
 - **Readable in motion:** arrows are drawn over everything, as thick on the screen near and far, with a dark rim, in colours that differ in brightness as well. A key with names and colours is always there. While the race stands each arrow has its name
   and number as well; where names would cover each other, as from behind, only the largest has. The key has all of them.
@@ -137,6 +138,8 @@ Each is a switch. They are drawn into the picture, so they are in videos later, 
 - **Sentences first**, and at first only those and the switches. On top the two to four that matter in this step (a crash before a landing before a slide before the rest).
 - **What the game works out** opens the ten parts, with a line for each and the buttons to go by parts. A part opens to its rules in words, and *Formulas* adds the formula, why it is that one, the same with this step's numbers, and for each number
   where it is from. Closed again, the picture shows the whole step.
+- **How the car feels the track** (`feels.rs`) explains what stands behind all parts, for whoever wonders why a wheel is in the road: lines and no box; wheels as springs, drawn beside a real car's with this step's deepest wheel; what a hit of the body
+  costs; what is different in a loop, upside down and at checkpoints. Its lengths are the car's own numbers. It is there for medals, too.
 - It stands in place of the track's details, at the right; whoever drives has it beside the picture. **Not on phones** ([requirements.md](requirements.md), decision 4).
 - **Looking back never changes a drive.** The lab goes through the steps of this attempt that have been driven, and no further. The picture is that moment with all that belongs to it (clock, speed, laps, splits, camera, lamps, smoke, the ghosts), and
   says that the drive waits at its end. Resume, or a driving key, goes on from that end. After the finish it is the same: the result stays, and comes back with the end. Only *Drive on from here* cuts; it says how many steps go, and holds a finished drive first. *Back 2 s* looks two seconds further back meanwhile.
@@ -150,7 +153,7 @@ Each is a switch. They are drawn into the picture, so they are in videos later, 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
 | `physics.open`, `physics.close` | V | | the lab of the followed ghost, or of whoever drives |
-| `physics.set_overlays` | V | `forces`?, `speed`?, `contacts`?, `collision`?, `surface`?, `grip`?, `checkpoints`? | `null`: as at first |
+| `physics.set_overlays` | V | `forces`?, `speed`?, `contacts`?, `collision`?, `surface`?, `grip`?, `checkpoints`?, `hit_lines`? | `null`: as at first |
 | `physics.step` | V | `steps` | another whole step. Of a ghost that is `playback.step`. One's own drive is only looked into: it stays as it is, and the answer has `waits_at_step`, its end |
 | `physics.step_stages` | V | `stages` | on or back by so many stages; past the last one it goes to the next step, as `physics.step` does |
 | `drive.from_here` | V | | the only one that cuts: forgets what was driven after the step that is looked at. A finished drive of the person's is held first (`drive.keep_last`) |
@@ -159,7 +162,7 @@ Each is a switch. They are drawn into the picture, so they are in videos later, 
 
 Units are in the names: `speed_m_per_s`, `acceleration_m_per_s2`, `position_m`. In `physics.explain`, where values are listed, the unit is a field (`m_per_s`).
 
-**Choices of the person** that are there the next time ([library.md](library.md) 7.6): `physics.open`, the seven switches as `physics.forces` and so on, and `tracks.physics_parts` and `tracks.physics_formulas`.
+**Choices of the person** that are there the next time ([library.md](library.md) 7.6): `physics.open`, the eight switches as `physics.forces` and so on, and `tracks.physics_parts`, `tracks.physics_formulas` and `tracks.physics_feels`.
 
 ## 8. Room for later
 

@@ -497,7 +497,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | An opened `.glb`: a car for its size, leave its colours as they are | | no: they belong to that file, which isn't kept either |
 | A changed block on the track, and whether it or the game's is shown | | no: the file isn't kept either |
 | The physics lab: whether it is open, and what it draws into the picture | `physics.*` | yes. On a phone there is no room for it, and it stays as it was chosen elsewhere |
-| Whether its parts and formulas are unfolded | `tracks.physics_*` | yes: whoever wants them wants them for every step |
+| Whether its parts, its formulas and *How the car feels the track* are unfolded | `tracks.physics_*` | yes: whoever wants them wants them for every step |
 | How the line of one ghost looks | | no: it is the project's |
 | What the colours of a training stand for, its driven lines, and how many of its tries are shown | `crowds.colour`, `crowds.lines`, `crowds.most` | yes, for the next training that is opened; one that is open stays as it is. *All* of a small training is as usual, or a large one would show only so few |
 | From where to where in a training its tries are; whether a training is shown; whose card is open | | no: that is about one training, and in the next one it would hide tries without anybody knowing why |

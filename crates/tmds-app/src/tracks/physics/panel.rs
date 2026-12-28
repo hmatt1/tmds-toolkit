@@ -13,7 +13,8 @@ use tmds_session::{
 
 use super::super::TracksView;
 use super::super::finish_line::what_became_of_it;
-use super::{differs_from_the_display, slide_angle, stages_between};
+use super::draw::{kmh, velocity};
+use super::{differs_from_the_display, is_held_back, slide_angle, stages_between};
 use crate::widgets::{Choice, Widgets};
 use tmds_session::Wheel;
 
@@ -25,7 +26,7 @@ fn plain(ui: &mut egui::Ui, text: &str) -> egui::Response {
 /// A switch: what it says, what there is to know about it, and whether it is on.
 type Toggle = (&'static str, &'static str, fn(&Overlays) -> bool);
 
-const SWITCHES: [Toggle; 7] = [
+const SWITCHES: [Toggle; 8] = [
     (
         "Forces",
         "What makes the car faster, slower or turns its way: how much its speed would change in a second. The game gives the car no weight.",
@@ -61,6 +62,11 @@ const SWITCHES: [Toggle; 7] = [
         "The planes of checkpoints and finish. Orange ones still count.",
         |o| o.checkpoints,
     ),
+    (
+        "Hit lines",
+        "The car's hitbox is not a box: these lines are all it feels the track with. Orange: from inside the car to the corners of its body. If one meets something, that is a crash, and it is red from there on. Green or grey: down through the wheels. Violet: only in a loop and upside down.",
+        |o| o.hit_lines,
+    ),
 ];
 
 fn switch(i: usize, on: bool) -> PhysicsSetOverlays {
@@ -73,6 +79,7 @@ fn switch(i: usize, on: bool) -> PhysicsSetOverlays {
         &mut c.collision,
         &mut c.surface,
         &mut c.checkpoints,
+        &mut c.hit_lines,
     ];
     if let Some(field) = all.into_iter().nth(i) {
         *field = on.into();
@@ -125,6 +132,8 @@ impl TracksView {
                 self.lab_sentences(ui);
                 ui.add_space(6.0);
                 self.lab_switches(ui);
+                ui.add_space(6.0);
+                self.lab_feels(ui);
                 ui.add_space(6.0);
                 self.lab_stages(ui);
             });
@@ -263,7 +272,15 @@ impl TracksView {
         let phase = self.playback.state().lab_phase();
         let mut all = sentences(seen);
         if differs_from_the_display(seen, phase) && !all.iter().any(|s| s.contains("The display")) {
-            all.push("The display shows how far the car came in this step.".into());
+            let mut text = "The display shows how far the car came in this step.".to_owned();
+            let own = velocity(seen, phase).map_or(0.0, kmh);
+            let shown = seen
+                .record()
+                .map_or(0, |r| tmds_sim::math::kmh(r.shown_speed));
+            if f64::from(shown) < own && is_held_back(seen) {
+                text.push_str(" It is still pushed away from what it hit, and that fades.");
+            }
+            all.push(text);
         }
         for s in all {
             ui.add(egui::Label::new(egui::RichText::new(s).size(15.0)).wrap());

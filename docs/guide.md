@@ -143,6 +143,19 @@ Why did it slide there? **Physics**, on the page **Ghosts and lines** or in the 
 car, what each wheel touches, how much grip there is and how much the car needs. Beside it the same is said in sentences, and if you want to know it exactly, with the game's
 formulas and this step's numbers. The invisible shapes that the car really drives on can be shown, too. It isn't there on a phone.
 
+**What does the car hit things with?** Not with the shape you see, and there is no box around it either. The game feels the track with lines, and **Hit lines** draws them into the picture:
+
+| Lines | Where | What they do |
+|---|---|---|
+| 4 wheel lines | down through each wheel | They find the road and press the springs |
+| 4 body lines | from inside the car out to four corners near the wheels | If one meets the road, a wall or anything else, that is a crash |
+
+- **A wheel in the road is no mistake.** How deep the game has it in there is how far its spring is pressed. The picture lifts the wheel a little to hide it, but after a hard landing you see it.
+- **The body has no springs.** In every step in which it hits something, the game takes 6.5 % of the speed that is left. After a jump, come down with the car as steep as the road, so that only the wheels touch.
+- **After a crash the speed display can show much less than the car's own speed:** for a moment the car is pushed away from what it hit, and the display counts that.
+
+**How the car feels the track**, in the lab, explains this with the numbers of the step you look at, and says what is different in a loop and upside down.
+
 ## Build a track
 
 In **Build** choose where your new track is to be, Stadium, Desert or Rally: the next block is in your hand already, a click puts it down, and **Test drive** takes you onto your track and back to the same place. Or begin with a track you know: **Build on this track** makes a copy of any track of the game, or of one from your save, that is yours to change.
@@ -302,6 +315,7 @@ the game.
 | **Block** (or *piece*) | One building part of a track, such as a straight road, a curve, a loop or the start line. Tracks are made by placing blocks on a 20 × 20 × 20 grid. |
 | **Environment** | One of the game's three worlds: **Stadium**, **Desert** and **Rally**. Each has its own blocks, car and sky. |
 | **Collision shape** | An invisible, simpler copy of a block that the game uses to work out where the car touches the road. It isn't drawn while you play. |
+| **Hit lines** | The lines with which the game feels where the car touches the track. They are its hitbox: the car's visible shape doesn't count. |
 | **Checkpoint** | An invisible line on the track that you must pass through for the lap to count. |
 | **Ghost** | A recorded run that is shown as another car on the track, such as the medal runs you race against. A drive that you keep is one, too. |
 | **Script** | A small program or table of settings the game reads, written in a language called **Lua**. TrackMania DS stores its tracks this way too. |

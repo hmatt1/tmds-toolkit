@@ -373,7 +373,7 @@ Built and described in [lines.md](lines.md): what a look is made of, what the co
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
 | `physics.open`, `physics.close` | V | | the lab of the followed ghost, or of whoever drives. Built |
-| `physics.set_overlays` | V | `forces`?, `speed`?, `contacts`?, `grip`?, `collision`?, `surface`?, `checkpoints`? | `null`: as at first. A preference. Built |
+| `physics.set_overlays` | V | `forces`?, `speed`?, `contacts`?, `grip`?, `collision`?, `surface`?, `checkpoints`?, `hit_lines`? | `null`: as at first. A preference. Built |
 | `physics.step` | V | `steps` | another whole step; then pauses. The caller's own drive is only looked into: it stays whole and waits at its end (`waits_at_step`), and `drive.resume` goes on from there. Built |
 | `physics.step_stages` | V | `stages` | the same by so many of the ten stages of a step, and on into the next one. Built |
 | `physics.get_step` | Q | `ghost`?, `at`? | the car after a step: place, speeds, gear, wheels and what they touch, grip, forces as accelerations. `how`: `exact`, or `estimated` with `why` and what is `unknown`. Built |

@@ -417,10 +417,132 @@ fn switches_change_what_is_drawn() {
         ("Collision shapes", |o| o.collision),
         ("Surfaces", |o| o.surface),
         ("Checkpoints", |o| o.checkpoints),
+        ("Hit lines", |o| o.hit_lines),
     ] {
         d.click(text);
         assert!(is_on(&now(&d)), "{text}: {:?}", now(&d));
     }
+}
+
+/// Why a wheel is in the road and what the hitbox is: only for whoever asks, with this step's own numbers, and also beside a medal.
+#[test]
+fn how_the_car_feels_the_track_is_explained() {
+    let mut d = Desk::new(None, [1360, 2200]);
+    d.call("physics.open", json!({}));
+    d.says_not("Wheels are springs");
+    d.click("> How the car feels the track");
+    for text in [
+        "Lines, and no box around the car",
+        "Wheels are springs",
+        "The body has no springs",
+        "Where it is different",
+        "count when a single point goes through them",
+    ] {
+        d.says(text);
+    }
+    d.says_not("That is so in this step.");
+    // Closed meanwhile, so that there is only one "Close": the lab opens again as it was.
+    d.call("physics.close", json!({}));
+    d.drives(420);
+    d.call("physics.open", json!({}));
+    let deep = {
+        let s = d.v.playback.state();
+        super::feels::deep(&s.look_into().expect("a step"))
+    };
+    let r = {
+        let s = d.v.playback.state();
+        s.look_into()
+            .expect("a step")
+            .record()
+            .expect("exact")
+            .clone()
+    };
+    for (i, w) in r.after.car.wheels.iter().enumerate() {
+        assert_eq!(deep[i].is_some(), w.touches, "{i}");
+        let pressed = tmds_sim::math::to_f64(w.compression);
+        assert!(deep[i].is_none_or(|d| d == pressed), "{i}");
+    }
+    assert!(deep.iter().any(Option::is_some));
+    d.says("Pressed in this step: front left ");
+    d.click("v How the car feels the track");
+    d.says_not("Wheels are springs");
+}
+
+/// Every line that the game sends out is drawn where it goes, red from where the body has met something, and none before the car has felt for the track.
+#[test]
+fn the_hit_lines_are_the_games() {
+    let mut d = Desk::new(None, [1360, 900]);
+    d.drives(260);
+    d.call("drive.hold", json!({ "left": true }));
+    d.call("drive.step", json!({ "steps": 640 }));
+    let s = d.v.playback.state();
+    let end = s.drive.wheel().expect("drives").step_now();
+    let show = Overlays {
+        forces: false,
+        speed: false,
+        contacts: false,
+        grip: false,
+        hit_lines: true,
+        ..Overlays::default()
+    };
+    let camera = Camera::default();
+    let struck = [255, 60, 60, 255];
+    let (mut hits, mut calm) = (0, 0);
+    for step in -170..=end {
+        let seen = s.look_into_step(Who::Driver, Some(step)).expect("a step");
+        let r = seen.record().expect("exact");
+        let of = |phase| draw::step(&seen, &show, phase, &camera, [0.0; 3]).over;
+        assert!(of(Some(Phase::Air)).filled.is_empty(), "{step}");
+        let drawn = of(None);
+        assert!(!drawn.filled.is_empty(), "{step}");
+        assert!(drawn == of(Some(Phase::Contacts)), "{step}");
+        let is_red = format!("{:?}", drawn.filled).contains(&format!("{struck:?}"));
+        assert_eq!(is_red, !r.corners.is_empty(), "{step}");
+        hits += usize::from(is_red);
+        calm += usize::from(!is_red);
+    }
+    assert!(hits > 0 && calm > 0, "{hits} {calm}");
+}
+
+/// Of a medal only its wheels' lines are drawn, and the key says that the others are unknown.
+#[test]
+fn a_medals_body_lines_are_unknown() {
+    let mut d = Desk::new(None, [1360, 900]);
+    d.call("physics.open", json!({}));
+    d.call("physics.set_overlays", json!({ "hit_lines": true }));
+    d.says("Body lines: unknown for this ghost");
+    d.says_not("Body line: a crash");
+    let seen = d.v.playback.state().look_into().expect("a step");
+    assert!(seen.record().is_none());
+    let show = d.v.playback.state().stage.lab.overlays;
+    let drawn = draw::step(&seen, &show, None, &Camera::default(), [0.0; 3]);
+    let [r, g, b] = draw::BODY_LINE;
+    assert!(!format!("{:?}", drawn.over.filled).contains(&format!("[{r}, {g}, {b}, 255]")));
+}
+
+/// That the car is still pushed away is said only where the push makes it come less far, and never of a car that stands.
+#[test]
+fn the_push_is_blamed_only_for_what_it_does() {
+    let mut d = Desk::new(None, [1360, 900]);
+    d.drives(260);
+    d.call("drive.hold", json!({ "left": true }));
+    d.call("drive.step", json!({ "steps": 640 }));
+    let s = d.v.playback.state();
+    let end = s.drive.wheel().expect("drives").step_now();
+    let mut held = 0;
+    for step in -170..=end {
+        let seen = s.look_into_step(Who::Driver, Some(step)).expect("a step");
+        let r = seen.record().expect("exact");
+        if super::is_held_back(&seen) {
+            held += 1;
+            assert!(!r.still, "{step}");
+            let own = r.car_after(Phase::Move);
+            // Without the push it would have come further.
+            assert!(own.push != [0; 3], "{step}");
+            assert!(draw::kmh(r.moving) < draw::kmh(own.velocity), "{step}");
+        }
+    }
+    assert!(held > 0, "a hit that holds the car back");
 }
 
 /// On a phone there is no room for it (decision 4 of the requirements), even if it was open before.
@@ -541,6 +663,9 @@ fn no_widget_acts_by_itself() {
     d.drives(420);
     d.click("Physics");
     d.click("< Step");
+    d.click("> How the car feels the track");
+    d.frames(2);
+    d.click("v How the car feels the track");
     d.click("> What the game works out");
     d.click("4. The engine pushes");
     d.click("Formulas");

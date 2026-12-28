@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 
 use serde::Serialize;
 use tmds_core::hzc::SurfaceType;
-use tmds_sim::math::{STEP_TIME, length, to_f64};
+use tmds_sim::math::{STEP_TIME, add, length, to_f64};
 use tmds_sim::record::{Cause, Equation, Part, Phase, StepRecord, Unit, Value, quantity};
 use tmds_sim::trace::{SpinCause, VelocityCause};
 use tmds_sim::{Buttons, PutBack};
@@ -382,10 +382,33 @@ fn crash(r: &StepRecord, all: &mut Vec<String>) {
         } else {
             String::new()
         };
+        let whole = lost_in_the_crash(r);
+        // Beside a wall that stops the car it is nothing.
+        let whole = if whole >= 5.0 && before.round() - after.round() >= whole.round() {
+            format!(
+                " About {whole:.0} of that is the 6.5 % that the game takes whenever the body hits something."
+            )
+        } else {
+            String::new()
+        };
         all.push(format!(
-            "The hit {what} from {before:.0} to {after:.0} km/h.{display}"
+            "The hit {what} from {before:.0} to {after:.0} km/h.{whole}{display}"
         ));
     }
+}
+
+/// How much slower the 6.5 % make the car that has hit something, km/h. In the Desert its speed up and down stays.
+fn lost_in_the_crash(r: &StepRecord) -> f64 {
+    let mut velocity = r.car_before().velocity;
+    let mut lost = 0.0;
+    for (_, cause, change) in &r.velocity_changes {
+        let next = add(velocity, *change);
+        if *cause == VelocityCause::WallDamping {
+            lost += kmh(length(velocity)) - kmh(length(next));
+        }
+        velocity = next;
+    }
+    lost
 }
 
 /// What braking in a turn costs of the grip now, if it is worth a word.

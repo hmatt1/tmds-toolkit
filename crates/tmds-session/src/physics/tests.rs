@@ -268,16 +268,16 @@ fn overlays_are_kept_and_put_back() {
     call(
         &mut s,
         "physics.set_overlays",
-        json!({ "collision": true, "forces": false }),
+        json!({ "collision": true, "forces": false, "hit_lines": true }),
     );
     call(&mut s, "physics.open", json!({}));
     s.close_game();
     let lab = s.state().stage.lab;
-    assert!(lab.overlays.collision && !lab.overlays.forces);
+    assert!(lab.overlays.collision && !lab.overlays.forces && lab.overlays.hit_lines);
     call(
         &mut s,
         "physics.set_overlays",
-        json!({ "collision": null, "forces": null }),
+        json!({ "collision": null, "forces": null, "hit_lines": null }),
     );
     assert_eq!(s.state().stage.lab.overlays, Overlays::default());
     assert_eq!(

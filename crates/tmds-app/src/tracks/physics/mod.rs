@@ -4,6 +4,7 @@
 #![forbid(clippy::disallowed_methods)]
 
 mod draw;
+mod feels;
 pub mod held;
 mod panel;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -16,8 +17,8 @@ use tmds_core::cars::{CarParts, CarPose, PoseSource};
 use tmds_render::Camera;
 use tmds_session::record::{Equation, Phase};
 use tmds_session::{Force, GhostKey, Known, Placed, SeenStep, Who, forces, rolled};
-use tmds_sim::NearPieces;
 use tmds_sim::math::{dot, to_f64};
+use tmds_sim::{NearPieces, RayKind};
 
 use super::TracksView;
 use super::camera::Mode;
@@ -46,6 +47,8 @@ pub struct LabView {
     shapes: Option<Shapes>,
     /// What the game works out is shown, part by part. At first only the sentences are.
     parts: bool,
+    /// How the car feels the track is explained.
+    feels: bool,
     /// The equations are shown with their formulas.
     details: bool,
     /// Whose inputs are listed: its place among the step's equations.
@@ -62,6 +65,7 @@ impl LabView {
     pub fn choices(&mut self, s: &mut Stays<'_>) {
         s.flag("tracks.physics_parts", &mut self.parts, false);
         s.flag("tracks.physics_formulas", &mut self.details, false);
+        s.flag("tracks.physics_feels", &mut self.feels, false);
     }
 }
 
@@ -104,6 +108,7 @@ impl TracksView {
                 has_room: self.lab.has_room,
                 parts: self.lab.parts,
                 details: self.lab.details,
+                feels: self.lab.feels,
                 ..LabView::default()
             };
         }
@@ -292,6 +297,22 @@ impl TracksView {
             rows.push((draw::HEADING_COLOR, "Where it looks", None));
         }
         let mut notes = Vec::new();
+        if show.hit_lines && draw::has_felt(phase) {
+            if seen.record().is_some() {
+                let text = "Body line: a crash if it meets something";
+                rows.push((draw::BODY_LINE, text, None));
+            } else {
+                notes.push("Body lines: unknown for this ghost".to_owned());
+            }
+            rows.push((draw::TOUCHES, "Wheel line: finds the road", None));
+            let spring = force_color(Force::Springs);
+            rows.push((spring, "So far a spring is pressed", None));
+            let is_more = |k: RayKind| matches!(k, RayKind::Roof | RayKind::Loop);
+            if seen.felt().iter().any(|f| is_more(f.ray.kind)) {
+                let text = "Only in a loop or upside down";
+                rows.push((draw::SPECIAL_LINE, text, None));
+            }
+        }
         match &seen.known {
             Known::Exact(r) if show.forces => {
                 let all = forces(r, phase);
@@ -387,6 +408,16 @@ impl TracksView {
 fn differs_from_the_display(s: &SeenStep, phase: Option<Phase>) -> bool {
     let own = s.record().zip(draw::velocity(s, phase));
     own.is_some_and(|(r, v)| draw::kmh(v).round() as i32 != tmds_sim::math::kmh(r.shown_speed))
+}
+
+/// Whether what the car has hit in an earlier step still makes it come less far than its own speed says.
+fn is_held_back(s: &SeenStep) -> bool {
+    s.record().is_some_and(|r| {
+        // A car that stands is not moved at all, whatever pushes it.
+        let car = r.car_after(Phase::Move);
+        let is_slower = |than: f64| draw::kmh(r.moving) < than - 1.0;
+        !r.still && car.push != [0; 3] && is_slower(draw::kmh(car.velocity))
+    })
 }
 
 /// How far a part of a step is from the whole of it, for the command.

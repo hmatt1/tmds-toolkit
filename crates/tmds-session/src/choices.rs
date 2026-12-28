@@ -157,7 +157,7 @@ fn habits(c: &mut CameraChoice) -> [(&'static str, &mut bool); 10] {
 }
 
 /// The physics lab: whether it is open, and its switches as `physics.set_overlays` has them.
-fn lab(l: &mut Lab) -> [(&'static str, &mut bool); 8] {
+fn lab(l: &mut Lab) -> [(&'static str, &mut bool); 9] {
     let o = &mut l.overlays;
     [
         ("open", &mut l.is_open),
@@ -168,6 +168,7 @@ fn lab(l: &mut Lab) -> [(&'static str, &mut bool); 8] {
         ("collision", &mut o.collision),
         ("surface", &mut o.surface),
         ("checkpoints", &mut o.checkpoints),
+        ("hit_lines", &mut o.hit_lines),
     ]
 }
 
@@ -662,7 +663,7 @@ mod tests {
         call(
             s,
             "physics.set_overlays",
-            json!({ "forces": false, "speed": false, "contacts": false, "grip": false, "collision": true, "surface": true, "checkpoints": true }),
+            json!({ "forces": false, "speed": false, "contacts": false, "grip": false, "collision": true, "surface": true, "checkpoints": true, "hit_lines": true }),
         );
         for (medal, on) in [("gold", false), ("silver", true), ("bronze", true)] {
             call(s, "ghosts.set", json!({ "ghosts": medal, "shown": on }));
