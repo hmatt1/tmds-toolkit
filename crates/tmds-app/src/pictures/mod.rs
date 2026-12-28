@@ -576,7 +576,7 @@ impl PicturesView {
             ui.separator();
             self.save_button(ui);
         });
-        self.saver.show_message(ui);
+        self.saver.tell(ui.ctx());
         match self.item {
             Item::Menu(_) => {
                 if self.catalogue.pictures(self.item, Part::Both).len() < 2 {

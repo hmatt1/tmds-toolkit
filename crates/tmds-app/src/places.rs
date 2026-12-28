@@ -133,16 +133,19 @@ impl TmdsApp {
             Page::Bin => Page::Library,
             Page::Views if !self.is_at_tracks() => Page::Explore,
             // An open track is of the place where it was opened; Home only leads there.
-            Page::Views | Page::Share | Page::IntoGame if self.desk.from == Page::Home => {
-                Page::Tracks
-            }
-            Page::Views | Page::Share | Page::IntoGame => self.desk.from,
+            Page::Views | Page::Share if self.desk.from == Page::Home => Page::Tracks,
+            Page::Views | Page::Share => self.desk.from,
             page => page,
         };
-        match self.desk.page {
-            Page::IntoGame if self.behind(Page::IntoGame) == Some(Page::Single) => {
-                of(self.desk.back)
-            }
+        let page = match self.desk.page {
+            Page::IntoGame => match self.behind(Page::IntoGame) {
+                Some(page @ (Page::Single | Page::Build)) => page,
+                // Out of the builder, as this one is.
+                _ => Page::Share,
+            },
+            page => page,
+        };
+        match page {
             Page::Single => of(self.desk.back),
             page => of(page),
         }
@@ -696,11 +699,20 @@ impl TmdsApp {
         {
             saver.start(ctx, &name, kind, bytes);
         }
-        match self.desk.ghost_saver.take_message() {
-            // With the name in it: that is said, and not logged.
-            Some(Ok(text)) => self.name_it(text, false, Vec::new()),
-            Some(Err(why)) => self.name_it(why, true, Vec::new()),
-            None => {}
+        let done = self.desk.ghost_saver.take_message().into_iter();
+        for done in done.chain(crate::save::take_told(ctx)) {
+            self.tell_of_file(done);
+        }
+    }
+
+    /// With the name in it: that is said, and not logged.
+    fn tell_of_file(&mut self, done: Result<String, String>) {
+        let is_there = done.is_ok();
+        let (Ok(text) | Err(text)) = done;
+        self.name_it(text, !is_there, Vec::new());
+        // A browser only says that a download has begun.
+        if !self.is_in_a_browser() {
+            self.only_confirms();
         }
     }
 
@@ -817,6 +829,9 @@ impl TmdsApp {
         match to {
             Some((Page::Views, title)) => {
                 self.explore(&title);
+                if goes_on.is_some() {
+                    self.source_views.iter_mut().for_each(|v| v.goes_on_now());
+                }
                 let goes_on = goes_on.map(|(g, _)| g.what);
                 self.desk.for_building = goes_on == Some(GO_ON_BUILDING);
             }

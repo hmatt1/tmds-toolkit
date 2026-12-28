@@ -1271,7 +1271,7 @@ fn undone_drives_are_named_everywhere() {
     a.says("Bring it back: add your game first.");
     assert!(!a.w.places.iter().any(|(t, _)| t == "Bring it back"));
     a.app.desk.notices.clear();
-    a.turns(1);
+    a.turns(2);
     a.press("OK");
     a.turns(2);
     assert_eq!(said(&a), 0);

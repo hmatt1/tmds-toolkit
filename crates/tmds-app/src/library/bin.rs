@@ -460,6 +460,9 @@ impl TmdsApp {
             what.push(Do::AskDelete(damaged.iter().map(Item::meant).collect()));
         }
         self.name_it(text.trim_start().to_owned(), back.is_empty(), what);
+        if no_room.is_empty() && missing == 0 {
+            self.only_confirms();
+        }
     }
 
     /// The bytes with this SHA-1 are a thing of their own, or gone for good: no message brings them back in the place of another version of a save.
@@ -678,6 +681,9 @@ impl TmdsApp {
             text.push_str(&format!(" {left} {is} still in the recycle bin."));
         }
         self.name_it(text, false, Vec::new());
+        if open == 0 && still.is_empty() {
+            self.only_confirms();
+        }
     }
 
     /// Nothing in the window brings it back. What is open without being kept stays there: from now on it is only that.

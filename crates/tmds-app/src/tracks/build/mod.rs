@@ -67,6 +67,8 @@ pub struct Builder {
     work: Option<Work>,
     /// What was open before, to go back to.
     came_from: Option<TrackSource>,
+    /// The track that somebody has gone out of last, as long as no other one was opened since: they go on with it.
+    pub(in crate::tracks) just_built: Option<u32>,
     /// The track that somebody has left for another one, until the session knows.
     left: Option<u32>,
     icons: Option<Icons>,
@@ -849,7 +851,8 @@ impl TracksView {
     }
 
     /// The tracks that are built here, above those of the saves. Whether one was opened, or a new one begun.
-    pub(super) fn built_list(&self, ui: &mut egui::Ui) -> bool {
+    /// `on_a_page`: with room for the way into the real game.
+    pub(super) fn built_list(&self, ui: &mut egui::Ui, on_a_page: bool) -> bool {
         let mut is_opened = false;
         ui.add_space(6.0);
         ui.strong("Built here");
@@ -860,7 +863,7 @@ impl TracksView {
             }
         });
         let are_stored = self.playback.state().building.are_stored();
-        let all: Vec<(u32, String, String)> = {
+        let all: Vec<(u32, String, String, bool)> = {
             let s = self.playback.state();
             let line = |(n, t): (u32, &Arc<BuiltTrack>)| {
                 let record = s.building.record(n);
@@ -874,7 +877,7 @@ impl TracksView {
                 if kept == Some(TrackKept::Open) {
                     small.push_str(" · not stored");
                 }
-                Some((n, t.name.to_string(), small))
+                Some((n, t.name.to_string(), small, t.layout.is_empty()))
             };
             s.doc.all_built().filter_map(line).collect()
         };
@@ -885,16 +888,32 @@ impl TracksView {
             });
         }
         let shown = self.shown_built();
-        for (number, name, small) in all {
-            let row = egui::Layout::top_down_justified(egui::Align::LEFT);
-            let size = egui::vec2(ui.available_width(), 0.0);
-            ui.allocate_ui_with_layout(size, row, |ui| {
-                let mut w = Widgets::new(ui, &self.playback.studio);
-                let text = list::two_lines(w.ui, &name, &small);
-                let button = egui::Button::selectable(shown == Some(number), text);
-                if w.button_here(button, "Build on it, or drive on it") {
-                    self.playback.studio.send(open(number));
-                    is_opened = true;
+        for (number, name, small, is_empty) in all {
+            let mut tile = |ui: &mut egui::Ui, wide: f32| {
+                let row = egui::Layout::top_down_justified(egui::Align::LEFT);
+                ui.allocate_ui_with_layout(egui::vec2(wide, 0.0), row, |ui| {
+                    let mut w = Widgets::new(ui, &self.playback.studio);
+                    let text = list::two_lines(w.ui, &name, &small);
+                    let button = egui::Button::selectable(shown == Some(number), text);
+                    if w.button_here(button, "Build on it, or drive on it") {
+                        self.playback.studio.send(open(number));
+                        is_opened = true;
+                    }
+                });
+            };
+            if !on_a_page {
+                let wide = ui.available_width();
+                tile(ui, wide);
+                continue;
+            }
+            ui.horizontal(|ui| {
+                let wide = (ui.available_width() - 150.0).max(80.0);
+                tile(ui, wide);
+                let w = &mut Widgets::new(ui, &self.playback.studio);
+                w.enabled = !is_empty;
+                let hover = "Into a copy of your save, for an emulator or your DS";
+                if w.button_here(egui::Button::new(crate::app::INTO_THE_GAME), hover) {
+                    w.studio().wish(tmds_session::Wish::TrackIntoGame(number));
                 }
             });
         }
@@ -908,7 +927,7 @@ impl TracksView {
             return None;
         }
         self.make_rows();
-        let is_built = self.built_list(ui);
+        let is_built = self.built_list(ui, true);
         ui.separator();
         ui.add_space(6.0);
         ui.strong("Built in the game");
@@ -971,6 +990,7 @@ impl TracksView {
         let Some((kit, (number, track))) = found else {
             if let Some(w) = self.builder.work.take() {
                 self.leave_the_builder(w.solves.is_some());
+                self.builder.just_built = (!w.track.layout.is_empty()).then_some(w.number);
                 self.builder.is_left = self.builder.behind.is_some();
             }
             return false;
@@ -1080,6 +1100,15 @@ impl TracksView {
         self.builder.yours.close();
         self.nobody_builds_heard();
         self.playback.studio.send(BuildClose {});
+    }
+
+    /// From Home, on with what was built last.
+    pub(in crate::tracks) fn build_on_the_last(&mut self) {
+        if let Some(number) = self.builder.just_built.take()
+            && self.builder.work.is_none()
+        {
+            self.playback.studio.send(open(number));
+        }
     }
 
     /// Back to what was there before.

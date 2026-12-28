@@ -249,6 +249,9 @@ impl TmdsApp {
         if let Some(n) = self.desk.notices.last_mut() {
             n.what = what;
         }
+        if self.desk.library.with_file(file).is_some() {
+            self.only_confirms();
+        }
     }
 
     // --- the library ----------------------------------------------------------------------------------------

@@ -1693,7 +1693,7 @@ impl TracksView {
                 self.edit_button(w, key);
                 close = w.button_here(egui::Button::new("OK"), "Hides this line; the ghost stays");
             });
-            self.driving.saver.show_message(ui);
+            self.driving.saver.tell(ui.ctx());
             ui.add_space(2.0);
         });
         if close {
@@ -1991,7 +1991,7 @@ impl TracksView {
             w.button(egui::Button::new(text), hover, || GhostsRemove::of(key));
         });
         if self.driving.kept.is_none() {
-            self.driving.saver.show_message(ui);
+            self.driving.saver.tell(ui.ctx());
         }
         // For whoever has no mouse to hold over the button.
         let was_saved = self.driving.told_file == Some(n);

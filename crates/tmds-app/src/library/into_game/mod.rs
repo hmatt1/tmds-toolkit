@@ -117,6 +117,8 @@ pub struct IntoGame {
     about: String,
     /// `None`: it is about a block alone.
     track: Option<TrackPart>,
+    /// From where somebody has come with a track: the builder, or the page *Build*.
+    from: Page,
     /// It can't go into the game at all.
     refused: Option<String>,
     blocks: Blocks,
@@ -148,6 +150,7 @@ impl IntoGame {
             name,
             about,
             track: None,
+            from: Page::Views,
             refused: None,
             blocks,
             save: None,
@@ -366,7 +369,7 @@ impl IntoGame {
     /// Where one came from.
     pub fn back(&self) -> Page {
         match self.track {
-            Some(_) => Page::Views,
+            Some(_) => self.from,
             None => Page::Single,
         }
     }
@@ -431,7 +434,10 @@ impl TmdsApp {
         if self.shows_the_last_copies() {
             return;
         }
-        if let Some(one) = self.look_at_it(number) {
+        if let Some(mut one) = self.look_at_it(number) {
+            if self.desk.page == Page::Build {
+                one.from = Page::Build;
+            }
             self.desk.into_game = Some(Box::new(one));
             self.desk.page = Page::IntoGame;
         }
@@ -514,14 +520,14 @@ impl TmdsApp {
         let is_of_use = has_game && (is_shown || one.files.is_busy) || is_shown && has_result;
         if !is_awaited && !is_of_use {
             if is_shown {
-                self.desk.page = Page::Views;
+                self.desk.page = one.from;
             }
             return;
         }
         let may_have_changed = is_shown && has_game && one.made.is_none() && !one.files.is_busy;
         if may_have_changed && !self.is_as_it_was(&mut one) {
             if is_shown {
-                self.desk.page = Page::Views;
+                self.desk.page = one.from;
             }
             return;
         }

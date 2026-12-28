@@ -12,6 +12,9 @@ use crate::library::index::{DRIVE, FILE, FOR_TRACKS, Index, MAX_KEPT, Meant, New
 use crate::library::left;
 use crate::test_drive::{TIME, to_the_line};
 
+/// Messages, on every page.
+#[path = "messages_tests.rs"]
+mod messages_tests;
 /// The same on tracks that somebody has built, and what is not stored: test drives.
 #[path = "hunting_on_built_tests.rs"]
 mod on_built;

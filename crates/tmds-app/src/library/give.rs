@@ -902,8 +902,12 @@ impl TmdsApp {
         }
         text.push_str(&told.trouble);
         let is_bad = track != Some(true);
+        let is_all_kept = told.trouble.is_empty() && told.blocks.iter().all(|(f, _)| is_kept(f));
         self.desk.give.told = None;
         self.name_it(text, is_bad, vec![Do::OpenLibrary]);
+        if is_all_kept {
+            self.only_confirms();
+        }
     }
 
     /// *Keep this block*: one that has come with a track goes into the library, to build with it elsewhere. What came of it is said when it has come, as with every single file.
@@ -916,7 +920,8 @@ impl TmdsApp {
         let name = there.into_iter().find(same).map(|i| i.name.clone());
         if let Some(name) = name {
             let text = format!("You have this block already: \"{name}\".");
-            return self.name_it(text, false, vec![Do::OpenLibrary]);
+            self.name_it(text, false, vec![Do::OpenLibrary]);
+            return self.only_confirms();
         }
         if !self.desk.library.keeps_new() {
             let text = "Your library stores nothing at the moment, so this block can't be kept. It stays on the track.";

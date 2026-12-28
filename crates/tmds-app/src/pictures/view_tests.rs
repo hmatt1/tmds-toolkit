@@ -355,12 +355,12 @@ fn saving() {
             .map(|b| u32::from_be_bytes(*b))
             .collect();
         assert_eq!(size, [shown(&v).image.width, shown(&v).image.height]);
-        assert!(w.text.contains(&format!("Saved as {name}.")), "{}", w.text);
+        // The app says it, once, and nothing in the view moves for it.
+        frame(&mut w, &mut v, Vec::new());
+        let told = crate::save::take_told(&w.ctx);
+        assert_eq!(told, [Ok(format!("Saved as {name}."))]);
+        assert!(!w.text.contains("Saved as"), "{}", w.text);
     }
-    // The message goes with the picture it was about.
-    v.select("Main menu").expect("selects");
-    frame(&mut w, &mut v, Vec::new());
-    assert!(!w.text.contains("Saved as"), "{}", w.text);
 }
 
 /// Where a text is painted.

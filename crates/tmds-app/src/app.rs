@@ -725,6 +725,13 @@ impl TmdsApp {
             || !self.gpu_errors.is_empty()
     }
 
+    /// The line at the bottom is only there if it says something: a new version, too.
+    fn has_a_status(&self, ctx: &egui::Context) -> bool {
+        let is_below = crate::phone::held(ctx) != Held::Lying;
+        let has_news = is_below && crate::site::now(ctx).news != News::No && self.host.is_at_ease();
+        has_news || self.has_something_to_say()
+    }
+
     /// Once ever, after somebody's first drive with their thumbs: that there can be more room for it.
     fn tell_of_installing(&mut self, ctx: &egui::Context) {
         let drives = self.host.studio().read().drive.is_on();
@@ -914,14 +921,6 @@ impl eframe::App for TmdsApp {
             self.bars(ui);
         }
         self.hide_others();
-        // The line is only there if it says something: a new version, too.
-        let is_below = crate::phone::held(&ctx) != Held::Lying;
-        let has_news =
-            is_below && crate::site::now(&ctx).news != News::No && self.host.is_at_ease();
-        let says = has_news || self.has_something_to_say();
-        if !is_raced && says {
-            egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        }
         self.page(ui);
         #[cfg(not(target_arch = "wasm32"))]
         self.programs_card(&ctx);
